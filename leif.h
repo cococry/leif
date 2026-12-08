@@ -1,18 +1,35 @@
-#pragma once
+#ifndef LEIF_CONFIG_INCLUDED
+#define LEIF_CONFIG_INCLUDED
+#ifndef LEIF_RUNARA
+#define LEIF_RUNARA 1
+#endif
+#endif
+
+#ifndef LEIF_CONFIG_ONLY
+#ifndef LEIF_H
+#define LEIF_H
 
 #include <assert.h>
 #include <stdbool.h>
 #include <stdint.h>
 
 struct lf_state_t;
+#if defined(LEIF_RUNARA) && LEIF_RUNARA
+#define LEIF_RUNARA_ENABLED 1
+struct rn_init_options_t;
+struct rn_state_t;
+#else
+#define LEIF_RUNARA_ENABLED 0
+#endif
 
 struct lf_render_implementation_t {
   void (*begin_render)(void *ext_state);
   void (*render_text)(void *ext_state, float x, float y, const char *text,
                       void *font);
   void (*end_render)(void *ext_state);
-  void *(*load_font)(void *ext_state, const char *path, uint32_t size_px,
+  void *(*font_load)(void *ext_state, const char *path, uint32_t size_px,
                      uint32_t face_index);
+  void (*resize_canvas)(void *ext_state, uint32_t width, uint32_t height);
 };
 
 struct lf_init_options_t {
@@ -20,25 +37,57 @@ struct lf_init_options_t {
   bool log_verbose;
   bool log_quiet;
 
+  /* the callback table and its context are used in custom renderer mode. */
   struct lf_render_implementation_t render_impl;
+  void                             *render_state;
 
-  void* render_state;
+#if LEIF_RUNARA_ENABLED
+  /* leif owns the runara renderer and text state created from these options. */
+  const struct rn_init_options_t *runara_options;
+#endif
 };
 
-/* Initialize the leif library state. a NULL options pointer uses the defaults
- * (logfile,verbose,quiet all false).
- */
+/* initialize the leif library */ 
 struct lf_state_t *lf_state_init(struct lf_init_options_t *opts);
-/* Tear down the leif library state. */
+/* tear down the leif library */ 
 void lf_state_fini(struct lf_state_t *state);
 
+#if LEIF_RUNARA_ENABLED
+/* get the leif owned runara state */
+struct rn_state_t *lf_runara_state(struct lf_state_t *state);
+#endif
+
+/* the canvas dimensions are in pixels. */
+void lf_resize_canvas(struct lf_state_t *state, uint32_t width,
+                      uint32_t height);
+/* loads a font face at the given pixel size. index zero is the default face.
+ * runara font handles belong to the state and stay valid until teardown.
+ */
+void *lf_font_load(struct lf_state_t *state, const char *path, uint32_t size_px,
+                  uint32_t face_index);
+/* selects a font loaded by this state for subsequent text. */
+void lf_use_font(struct lf_state_t *state, void *font);
+/* begins the leif pass */
 void lf_begin(struct lf_state_t *state);
+/* renders a given text string */
 void lf_text(struct lf_state_t *state, const char *text);
+/* ends the leif pass */
 void lf_end(struct lf_state_t *state);
 
+#endif
+
 /* the implementation is emitted in one source file with LEIF_IMPLEMENTATION. */
-/*#ifdef LEIF_IMPLEMENTATION */
-#if true
+#if defined(LEIF_IMPLEMENTATION) && !defined(LEIF_IMPLEMENTATION_INCLUDED)
+#define LEIF_IMPLEMENTATION_INCLUDED
+
+#if (defined(LEIF_RUNARA) && LEIF_RUNARA) != LEIF_RUNARA_ENABLED
+#error "configure LEIF_RUNARA before including the Leif declarations"
+#endif
+
+#if LEIF_RUNARA_ENABLED
+#include <runara/runara.h>
+#include <runara/text.h>
+#endif
 
 #include <errno.h>
 #include <stdarg.h>
@@ -71,7 +120,13 @@ void flockfile(FILE *stream);
 void funlockfile(FILE *stream);
 #endif
 #if !defined(_POSIX_C_SOURCE) && __STDC_VERSION__ < 202311L
+#if defined(__GLIBC__) && defined(__USE_TIME_BITS64) && __TIMESIZE == 32
+extern struct tm *__REDIRECT_NTH(localtime_r,
+                                 (const time_t *time, struct tm *result),
+                                 __localtime64_r);
+#else
 struct tm *localtime_r(const time_t *time, struct tm *result);
+#endif
 #endif
 
 typedef char lf_log_path_char_t;
@@ -118,13 +173,28 @@ struct lf_log_t {
   bool  quiet;
 };
 
+#if LEIF_RUNARA_ENABLED
+enum { LF_RUNARA_FONTS_PER_PAGE = 32 };
+
+struct lf_runara_font_page_t {
+  uint32_t              loaded;
+  rn_text_font_handle_t handles[LF_RUNARA_FONTS_PER_PAGE];
+};
+#endif
+
 struct lf_state_t {
-  struct lf_log_t log;
+  struct lf_log_t                   log;
   struct lf_render_implementation_t render_impl;
+  void                             *render_state;
+  void                             *current_font;
 
-  void* render_state;
-
-  void* current_font;
+#if LEIF_RUNARA_ENABLED
+  struct rn_state_t             *runara;
+  struct rn_text_t              *runara_text;
+  struct lf_runara_font_page_t **runara_font_pages;
+  size_t                         runara_font_page_count;
+  bool                           runara_frame_active;
+#endif
 };
 
 static bool lf_log_localtime(struct tm *local) {
@@ -369,6 +439,144 @@ static void lf_log_close(struct lf_log_t *log) {
     LF_ERROR(log, "LOG", "cannot close the log file: %s", strerror(errno));
 }
 
+#if LEIF_RUNARA_ENABLED
+static void lf_runara_begin(void *ext_state) {
+  struct lf_state_t *state = ext_state;
+  rn_result_t        result = rn_begin(state->runara);
+  if (result != RN_OK) {
+    LF_ERROR(&state->log, "RUNARA", "cannot begin rendering: %s",
+             rn_result_to_str(result));
+    return;
+  }
+
+  state->runara_frame_active = true;
+}
+
+static void lf_runara_render_text(void *ext_state, float x, float y,
+                                  const char *text, void *font) {
+  struct lf_state_t *state = ext_state;
+  if (!state->runara_frame_active)
+    return;
+
+  rn_result_t result = rn_text_render(state->runara_text, state->runara, x, y,
+                                      text, *(rn_text_font_handle_t *)font);
+  if (result != RN_OK)
+    LF_ERROR(&state->log, "RUNARA", "cannot render text: %s",
+             rn_result_to_str(result));
+}
+
+static void lf_runara_end(void *ext_state) {
+  struct lf_state_t *state = ext_state;
+  if (!state->runara_frame_active)
+    return;
+
+  state->runara_frame_active = false;
+  rn_result_t result = rn_end(state->runara);
+  if (result != RN_OK)
+    LF_ERROR(&state->log, "RUNARA", "cannot end rendering: %s",
+             rn_result_to_str(result));
+}
+
+static bool lf_runara_grow_font_pages(struct lf_state_t *state, size_t needed) {
+  size_t count = state->runara_font_page_count * 2;
+  if (count < needed)
+    count = needed;
+
+  struct lf_runara_font_page_t **pages =
+      realloc(state->runara_font_pages, count * sizeof(*pages));
+  if (!pages)
+    return false;
+
+  for (size_t i = state->runara_font_page_count; i < count; i++) {
+    pages[i] = NULL;
+  }
+
+  state->runara_font_pages = pages;
+  state->runara_font_page_count = count;
+  return true;
+}
+
+static void *lf_runara_font_load(void *ext_state, const char *path,
+                                 uint32_t size_px, uint32_t face_index) {
+  struct lf_state_t    *state = ext_state;
+  rn_text_font_handle_t font;
+  if (rn_text_load_primary_font(state->runara_text, path, size_px, face_index,
+                                &font) != RN_OK)
+    return NULL;
+
+  /* the page index follows runara's handle. allocated pages stay in place. */
+  size_t page_index = font / LF_RUNARA_FONTS_PER_PAGE;
+  size_t slot = font % LF_RUNARA_FONTS_PER_PAGE;
+  uint32_t bit = UINT32_C(1) << slot;
+  struct lf_runara_font_page_t *page =
+      page_index < state->runara_font_page_count
+          ? state->runara_font_pages[page_index]
+          : NULL;
+  if (page && (page->loaded & bit))
+    return &page->handles[slot];
+
+  /* reading metrics opens the font face that runara registered lazily. */
+  struct rn_text_font_metrics_t metrics;
+  if (rn_text_font_metrics(rn_text_font_manager(state->runara_text), font,
+                           &metrics) != RN_OK)
+    return NULL;
+
+  if (!page) {
+    if (page_index >= state->runara_font_page_count &&
+        !lf_runara_grow_font_pages(state, page_index + 1))
+      return NULL;
+
+    page = calloc(1, sizeof(*page));
+    if (!page)
+      return NULL;
+
+    state->runara_font_pages[page_index] = page;
+  }
+
+  page->handles[slot] = font;
+  page->loaded |= bit;
+  return &page->handles[slot];
+}
+
+static void lf_runara_resize_canvas(void *ext_state, uint32_t width,
+                                     uint32_t height) {
+  struct lf_state_t  *state = ext_state;
+  struct rn_box_u32_t canvas = {.width = width, .height = height};
+  rn_canvas_set_bounds(state->runara, &canvas);
+}
+
+static bool lf_runara_init(struct lf_state_t *state,
+                           const struct rn_init_options_t *options) {
+  if (!options) {
+    LF_ERROR(&state->log, "RUNARA", "missing Runara initialization options");
+    return false;
+  }
+
+  state->runara = rn_state_init(options);
+  if (!state->runara) {
+    LF_ERROR(&state->log, "RUNARA", "cannot initialize Runara renderer");
+    return false;
+  }
+
+  rn_result_t result = rn_text_init(&state->runara_text);
+  if (result != RN_OK) {
+    LF_ERROR(&state->log, "RUNARA", "cannot initialize Runara text: %s",
+             rn_result_to_str(result));
+    return false;
+  }
+
+  state->render_impl = (struct lf_render_implementation_t){
+      .begin_render = lf_runara_begin,
+      .render_text = lf_runara_render_text,
+      .end_render = lf_runara_end,
+      .font_load = lf_runara_font_load,
+      .resize_canvas = lf_runara_resize_canvas,
+  };
+  state->render_state = state;
+  return true;
+}
+#endif
+
 struct lf_state_t *lf_state_init(struct lf_init_options_t *opts) {
   struct lf_log_t log = {0};
   if (opts) {
@@ -378,7 +586,7 @@ struct lf_state_t *lf_state_init(struct lf_init_options_t *opts) {
       return NULL;
   }
 
-  struct lf_state_t *state = (struct lf_state_t*)calloc(1, sizeof(*state));
+  struct lf_state_t *state = calloc(1, sizeof(*state));
   if (!state) {
     int saved_errno = errno;
     LF_ERROR(&log, "STATE", "cannot allocate Leif state");
@@ -390,16 +598,25 @@ struct lf_state_t *lf_state_init(struct lf_init_options_t *opts) {
   state->log = log;
   LF_INFO(&state->log, "STATE", "allocated Leif state");
 
-  if (!state->render_impl.begin_render || !state->render_impl.end_render ||
-      !state->render_impl.render_text) {
+#if LEIF_RUNARA_ENABLED
+  if (!lf_runara_init(state, opts ? opts->runara_options : NULL)) {
+    lf_state_fini(state);
+    return NULL;
+  }
+#else
+  if (!opts || !opts->render_impl.begin_render ||
+      !opts->render_impl.end_render || !opts->render_impl.render_text ||
+      !opts->render_impl.font_load) {
     LF_ERROR(&state->log, "STATE",
-             "passed invalid render implementation. All render functions must "
-             "not be NULL");
-    lf_log_close(&log);
+             "custom renderer requires begin, end, text, and font callbacks");
+    lf_state_fini(state);
     return NULL;
   }
 
   state->render_impl = opts->render_impl;
+  state->render_state = opts->render_state;
+#endif
+
   return state;
 }
 
@@ -407,30 +624,82 @@ void lf_state_fini(struct lf_state_t *state) {
   if (!state)
     return;
 
+#if LEIF_RUNARA_ENABLED
+  for (size_t i = 0; i < state->runara_font_page_count; i++) {
+    free(state->runara_font_pages[i]);
+  }
+
+  free(state->runara_font_pages);
+  rn_text_fini(state->runara_text);
+  if (state->runara)
+    rn_state_fini(state->runara);
+#endif
+
   LF_INFO(&state->log, "STATE", "freeing Leif state");
   lf_log_close(&state->log);
   free(state);
 }
 
+#if LEIF_RUNARA_ENABLED
+struct rn_state_t *lf_runara_state(struct lf_state_t *state) {
+  assert(state);
+  return state->runara;
+}
+#endif
+
+void lf_resize_canvas(struct lf_state_t *state, uint32_t width,
+                      uint32_t height) {
+  assert(state);
+
+  if (state->render_impl.resize_canvas)
+    state->render_impl.resize_canvas(state->render_state, width, height);
+}
+
+void *lf_font_load(struct lf_state_t *state, const char *path, uint32_t size_px,
+                  uint32_t face_index) {
+  assert(state);
+
+  if (!path || !*path || !size_px) {
+    LF_ERROR(&state->log, "UI", "font loading requires a path and pixel size");
+    return NULL;
+  }
+
+  void *font = state->render_impl.font_load(state->render_state, path, size_px,
+                                           face_index);
+  if (!font) {
+    LF_ERROR(&state->log, "UI", "cannot load font '%s'", path);
+    return NULL;
+  }
+
+  return font;
+}
+
+void lf_use_font(struct lf_state_t *state, void *font) {
+  assert(state);
+  state->current_font = font;
+}
+
 void lf_begin(struct lf_state_t *state) {
-  assert(state && state->render_state && state->render_impl.begin_render);
+  assert(state);
 
   state->render_impl.begin_render(state->render_state);
 }
-void lf_text(struct lf_state_t *state, const char *text) {
-  assert(state && state->render_state && state->render_impl.render_text);
 
-  if(!state->current_font) {
+void lf_text(struct lf_state_t *state, const char *text) {
+  assert(state);
+
+  if (!state->current_font) {
     LF_ERROR(&state->log, "UI",
              "trying to render text without a currently selected font");
     return;
   }
 
   state->render_impl.render_text(state->render_state, 0, 0, text,
-                                 state->current_font);
+                                state->current_font);
 }
+
 void lf_end(struct lf_state_t *state) {
-  assert(state && state->render_state && state->render_impl.end_render);
+  assert(state);
 
   state->render_impl.end_render(state->render_state);
 }
@@ -453,5 +722,6 @@ void lf_end(struct lf_state_t *state) {
 #undef LF_LOG_PATH_PRINT
 #undef LF_LOG_PATH_TIME
 
+#endif
 #endif
 
