@@ -1,0 +1,457 @@
+#pragma once
+
+#include <assert.h>
+#include <stdbool.h>
+#include <stdint.h>
+
+struct lf_state_t;
+
+struct lf_render_implementation_t {
+  void (*begin_render)(void *ext_state);
+  void (*render_text)(void *ext_state, float x, float y, const char *text,
+                      void *font);
+  void (*end_render)(void *ext_state);
+  void *(*load_font)(void *ext_state, const char *path, uint32_t size_px,
+                     uint32_t face_index);
+};
+
+struct lf_init_options_t {
+  bool logfile;
+  bool log_verbose;
+  bool log_quiet;
+
+  struct lf_render_implementation_t render_impl;
+
+  void* render_state;
+};
+
+/* Initialize the leif library state. a NULL options pointer uses the defaults
+ * (logfile,verbose,quiet all false).
+ */
+struct lf_state_t *lf_state_init(struct lf_init_options_t *opts);
+/* Tear down the leif library state. */
+void lf_state_fini(struct lf_state_t *state);
+
+void lf_begin(struct lf_state_t *state);
+void lf_text(struct lf_state_t *state, const char *text);
+void lf_end(struct lf_state_t *state);
+
+/* the implementation is emitted in one source file with LEIF_IMPLEMENTATION. */
+/*#ifdef LEIF_IMPLEMENTATION */
+#if true
+
+#include <errno.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <time.h>
+
+#ifdef _WIN32
+#include <direct.h>
+#include <io.h>
+#include <process.h>
+#include <wchar.h>
+#include <windows.h>
+
+typedef wchar_t lf_log_path_char_t;
+#define LF_LOG_PATH(s)     L##s
+#define LF_LOG_PATH_FORMAT L"%ls"
+#define LF_LOG_DIR_SUFFIX  L"\\leif\\logs"
+#define LF_LOG_FILE_FORMAT L"\\leif-%ls-%ld.log"
+#define LF_LOG_PATH_PRINT  swprintf
+#define LF_LOG_PATH_TIME   wcsftime
+#else
+#include <unistd.h>
+
+/* strict compiler modes can hide these declarations in libc headers. */
+#if !defined(_POSIX_C_SOURCE) || _POSIX_C_SOURCE < 199506L
+void flockfile(FILE *stream);
+void funlockfile(FILE *stream);
+#endif
+#if !defined(_POSIX_C_SOURCE) && __STDC_VERSION__ < 202311L
+struct tm *localtime_r(const time_t *time, struct tm *result);
+#endif
+
+typedef char lf_log_path_char_t;
+#define LF_LOG_PATH(s)     s
+#define LF_LOG_PATH_FORMAT "%s"
+#define LF_LOG_DIR_SUFFIX  "/leif/logs"
+#define LF_LOG_FILE_FORMAT "/leif-%s-%ld.log"
+#define LF_LOG_PATH_PRINT  snprintf
+#define LF_LOG_PATH_TIME   strftime
+#endif
+
+/* the logging macros are only visible if defining LEIF_INTERNAL. */
+#ifndef LEIF_INTERNAL
+#define LEIF_INTERNAL
+#define LEIF_UNDEF_INTERNAL
+#endif
+
+#ifdef LEIF_INTERNAL
+#define LF_LOG(log, level, subsystem, ...)                                     \
+  lf_log_write(log, level, subsystem, __func__, __FILE__, __LINE__, __VA_ARGS__)
+#define LF_TRACE(log, subsystem, ...)                                          \
+  LF_LOG(log, LF_LL_TRACE, subsystem, __VA_ARGS__)
+#define LF_INFO(log, subsystem, ...)                                           \
+  LF_LOG(log, LF_LL_INFO, subsystem, __VA_ARGS__)
+#define LF_WARN(log, subsystem, ...)                                           \
+  LF_LOG(log, LF_LL_WARN, subsystem, __VA_ARGS__)
+#define LF_ERROR(log, subsystem, ...)                                          \
+  LF_LOG(log, LF_LL_ERROR, subsystem, __VA_ARGS__)
+#define LF_FATAL(log, subsystem, ...)                                          \
+  LF_LOG(log, LF_LL_FATAL, subsystem, __VA_ARGS__)
+#endif
+
+enum lf_log_level_t {
+  LF_LL_TRACE,
+  LF_LL_INFO,
+  LF_LL_WARN,
+  LF_LL_ERROR,
+  LF_LL_FATAL,
+};
+
+struct lf_log_t {
+  FILE *file;
+  bool  verbose;
+  bool  quiet;
+};
+
+struct lf_state_t {
+  struct lf_log_t log;
+  struct lf_render_implementation_t render_impl;
+
+  void* render_state;
+
+  void* current_font;
+};
+
+static bool lf_log_localtime(struct tm *local) {
+  time_t now = time(NULL);
+#ifdef _WIN32
+  return localtime_s(local, &now) == 0;
+#else
+  return localtime_r(&now, local) != NULL;
+#endif
+}
+
+static void lf_log_message(FILE *stream, enum lf_log_level_t level,
+                           const char *subsystem, const char *function,
+                           const char *file, int line, const char *format,
+                           va_list args) {
+  static const char *const names[] = {"TRACE", "INFO", "WARNING", "ERROR",
+                                      "FATAL"};
+  static const char *const colors[] = {"\033[1;32m", "\033[1;36m", "\033[1;33m",
+                                       "\033[1;31m", "\033[1;31m"};
+
+  struct tm local;
+  char      timebuf[9] = "00:00:00";
+  if (lf_log_localtime(&local))
+    strftime(timebuf, sizeof(timebuf), "%H:%M:%S", &local);
+
+  bool colorize = stream == stdout || stream == stderr;
+#ifdef _WIN32
+  if (colorize) {
+    int   fd = _fileno(stream);
+    DWORD mode;
+    colorize = fd >= 0 && GetConsoleMode((HANDLE)_get_osfhandle(fd), &mode) &&
+               (mode & ENABLE_VIRTUAL_TERMINAL_PROCESSING);
+  }
+
+  _lock_file(stream);
+#else
+  flockfile(stream);
+#endif
+
+  fprintf(stream, "[leif]: %s%s%s: %s%s%s: %s: ", colorize ? colors[level] : "",
+          names[level], colorize ? "\033[0m" : "", colorize ? "\033[1;34m" : "",
+          timebuf, colorize ? "\033[0m" : "", subsystem);
+  if (level >= LF_LL_WARN)
+    fprintf(stream, "%s (%s:%d): ", function, file, line);
+
+  vfprintf(stream, format, args);
+  fputc('\n', stream);
+  fflush(stream);
+
+#ifdef _WIN32
+  _unlock_file(stream);
+#else
+  funlockfile(stream);
+#endif
+}
+
+#if defined(__GNUC__) || defined(__clang__)
+__attribute__((format(printf, 7, 8)))
+#endif
+static void lf_log_write(const struct lf_log_t *log, enum lf_log_level_t level,
+                         const char *subsystem, const char *function,
+                         const char *file, int line, const char *format, ...) {
+  if ((!log->verbose && level < LF_LL_WARN) || (log->quiet && !log->file))
+    return;
+
+  int     saved_errno = errno;
+  va_list args;
+  va_start(args, format);
+
+  if (log->file) {
+    va_list copy;
+    va_copy(copy, args);
+    lf_log_message(log->file, level, subsystem, function, file, line, format,
+                   copy);
+    va_end(copy);
+  }
+
+  if (!log->quiet) {
+    FILE *console = level >= LF_LL_ERROR ? stderr : stdout;
+    lf_log_message(console, level, subsystem, function, file, line, format,
+                   args);
+  }
+
+  va_end(args);
+  errno = saved_errno;
+}
+
+static bool lf_log_mkdir(const lf_log_path_char_t *path) {
+#ifdef _WIN32
+  if (_wmkdir(path) == 0)
+    return true;
+
+  struct _stat st;
+  if (errno != EEXIST || _wstat(path, &st) != 0)
+    return false;
+
+  if ((st.st_mode & _S_IFMT) == _S_IFDIR)
+    return true;
+#else
+  if (mkdir(path, 0755) == 0)
+    return true;
+
+  struct stat st;
+  if (errno != EEXIST || stat(path, &st) != 0)
+    return false;
+
+  if (S_ISDIR(st.st_mode))
+    return true;
+#endif
+
+  errno = ENOTDIR;
+  return false;
+}
+
+static bool lf_log_mkdirs(lf_log_path_char_t *path, lf_log_path_char_t *end) {
+  if (lf_log_mkdir(path))
+    return true;
+
+  if (errno != ENOENT)
+    return false;
+
+  lf_log_path_char_t *parent = end;
+  while (parent > path && *parent != '/'
+#ifdef _WIN32
+         && *parent != '\\'
+#endif
+  ) {
+    parent--;
+  }
+
+  if (parent == path)
+    return false;
+
+#ifdef _WIN32
+  if (parent == path + 2 && path[1] == ':')
+    return false;
+#endif
+
+  lf_log_path_char_t separator = *parent;
+  *parent = '\0';
+  bool ok = lf_log_mkdirs(path, parent);
+  *parent = separator;
+  return ok && lf_log_mkdir(path);
+}
+
+static bool lf_log_open_file(struct lf_log_t *log) {
+  const lf_log_path_char_t *suffix = LF_LOG_PATH("");
+#ifdef _WIN32
+  const wchar_t *base = _wgetenv(L"LOCALAPPDATA");
+  if (!base || !*base) {
+    base = _wgetenv(L"USERPROFILE");
+    suffix = L"\\AppData\\Local";
+  }
+
+  if (!base || !*base) {
+    errno = ENOENT;
+    LF_ERROR(log, "LOG",
+             "cannot locate the log directory without LOCALAPPDATA "
+             "or USERPROFILE");
+    return false;
+  }
+
+  long pid = (long)_getpid();
+#else
+  const char *base = getenv("XDG_STATE_HOME");
+  if (!base || !*base) {
+    base = getenv("HOME");
+    suffix = "/.local/state";
+  }
+
+  if (!base || !*base) {
+    errno = ENOENT;
+    LF_ERROR(log, "LOG",
+             "cannot locate the log directory without "
+             "XDG_STATE_HOME or HOME");
+    return false;
+  }
+
+  long pid = (long)getpid();
+#endif
+
+  lf_log_path_char_t path[4096];
+  size_t             capacity = sizeof(path) / sizeof(*path);
+  int                n = LF_LOG_PATH_PRINT(
+      path, capacity, LF_LOG_PATH_FORMAT LF_LOG_PATH_FORMAT LF_LOG_DIR_SUFFIX,
+      base, suffix);
+  if (n < 0 || (size_t)n >= capacity) {
+    errno = ENAMETOOLONG;
+    LF_ERROR(log, "LOG", "log directory path is too long");
+    return false;
+  }
+
+  struct tm          local;
+  lf_log_path_char_t timestamp[32];
+  if (!lf_log_localtime(&local) ||
+      !LF_LOG_PATH_TIME(timestamp, sizeof(timestamp) / sizeof(*timestamp),
+                        LF_LOG_PATH("%Y-%m-%d-%H%M"), &local)) {
+    errno = EOVERFLOW;
+    LF_ERROR(log, "LOG", "cannot format the log file timestamp");
+    return false;
+  }
+
+  size_t dir_len = (size_t)n;
+  n = LF_LOG_PATH_PRINT(path + dir_len, capacity - dir_len, LF_LOG_FILE_FORMAT,
+                        timestamp, pid);
+  if (n < 0 || (size_t)n >= capacity - dir_len) {
+    errno = ENAMETOOLONG;
+    LF_ERROR(log, "LOG", "log file path is too long");
+    return false;
+  }
+
+  lf_log_path_char_t separator = path[dir_len];
+  path[dir_len] = '\0';
+  bool created = lf_log_mkdirs(path, path + dir_len);
+  path[dir_len] = separator;
+  if (!created) {
+    LF_ERROR(log, "LOG", "cannot create the log directory: %s",
+             strerror(errno));
+    return false;
+  }
+
+#ifdef _WIN32
+  log->file = _wfopen(path, L"a");
+#else
+  log->file = fopen(path, "a");
+#endif
+  if (!log->file) {
+    LF_ERROR(log, "LOG", "cannot open the log file: %s", strerror(errno));
+    return false;
+  }
+
+  return true;
+}
+
+static void lf_log_close(struct lf_log_t *log) {
+  if (!log->file)
+    return;
+
+  FILE *file = log->file;
+  log->file = NULL;
+  if (fclose(file) != 0)
+    LF_ERROR(log, "LOG", "cannot close the log file: %s", strerror(errno));
+}
+
+struct lf_state_t *lf_state_init(struct lf_init_options_t *opts) {
+  struct lf_log_t log = {0};
+  if (opts) {
+    log.verbose = opts->log_verbose;
+    log.quiet = opts->log_quiet;
+    if (opts->logfile && !lf_log_open_file(&log))
+      return NULL;
+  }
+
+  struct lf_state_t *state = (struct lf_state_t*)calloc(1, sizeof(*state));
+  if (!state) {
+    int saved_errno = errno;
+    LF_ERROR(&log, "STATE", "cannot allocate Leif state");
+    lf_log_close(&log);
+    errno = saved_errno;
+    return NULL;
+  }
+
+  state->log = log;
+  LF_INFO(&state->log, "STATE", "allocated Leif state");
+
+  if (!state->render_impl.begin_render || !state->render_impl.end_render ||
+      !state->render_impl.render_text) {
+    LF_ERROR(&state->log, "STATE",
+             "passed invalid render implementation. All render functions must "
+             "not be NULL");
+    lf_log_close(&log);
+    return NULL;
+  }
+
+  state->render_impl = opts->render_impl;
+  return state;
+}
+
+void lf_state_fini(struct lf_state_t *state) {
+  if (!state)
+    return;
+
+  LF_INFO(&state->log, "STATE", "freeing Leif state");
+  lf_log_close(&state->log);
+  free(state);
+}
+
+void lf_begin(struct lf_state_t *state) {
+  assert(state && state->render_state && state->render_impl.begin_render);
+
+  state->render_impl.begin_render(state->render_state);
+}
+void lf_text(struct lf_state_t *state, const char *text) {
+  assert(state && state->render_state && state->render_impl.render_text);
+
+  if(!state->current_font) {
+    LF_ERROR(&state->log, "UI",
+             "trying to render text without a currently selected font");
+    return;
+  }
+
+  state->render_impl.render_text(state->render_state, 0, 0, text,
+                                 state->current_font);
+}
+void lf_end(struct lf_state_t *state) {
+  assert(state && state->render_state && state->render_impl.end_render);
+
+  state->render_impl.end_render(state->render_state);
+}
+
+#ifdef LEIF_UNDEF_INTERNAL
+#undef LEIF_UNDEF_INTERNAL
+#undef LEIF_INTERNAL
+#undef LF_LOG
+#undef LF_TRACE
+#undef LF_INFO
+#undef LF_WARN
+#undef LF_ERROR
+#undef LF_FATAL
+#endif
+
+#undef LF_LOG_PATH
+#undef LF_LOG_PATH_FORMAT
+#undef LF_LOG_DIR_SUFFIX
+#undef LF_LOG_FILE_FORMAT
+#undef LF_LOG_PATH_PRINT
+#undef LF_LOG_PATH_TIME
+
+#endif
+
