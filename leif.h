@@ -64,6 +64,11 @@ enum lf_layout_direction_t {
   LF_LAYOUT_VERTICAL,       /* top to bottom */
 };
 
+enum lf_sizing_t {
+  LF_SIZING_FIT_PARENT = 0,
+  LF_SIZING_FIT_CONTENT, /* children and padding */
+};
+
 struct lf_render_implementation_t {
   void (*begin_render)(void *ext_state);
   /* used by renderers that do not provide render_text_colored. */
@@ -86,9 +91,16 @@ struct lf_render_implementation_t {
 struct lf_style_t {
   float margin_left, margin_right, margin_top, margin_bottom, padding_left,
       padding_right, padding_top, padding_bottom;
-  uint32_t color; /* element background */
-  uint32_t text_color;
-  enum lf_layout_direction_t direction; /* div children */
+  uint32_t                   color; /* element background */
+  uint32_t                   text_color;
+  enum lf_layout_direction_t direction;
+  enum lf_sizing_t           sizing;
+  /* a positive fixed_size sets both axes in pixels and takes precedence.
+   * fixed_size_percent sizes each axis relative to the parent's content box
+   * (50 means half). both overrides include padding. zero leaves an override
+   * unset.
+   */
+  float fixed_size, fixed_size_percent;
 };
 
 struct lf_init_options_t {
@@ -126,11 +138,7 @@ void *lf_font_load(struct lf_state_t *state, const char *path, uint32_t size_px,
                    uint32_t face_index);
 /* selects a font loaded by this state for subsequent text. */
 void lf_use_font(struct lf_state_t *state, void *font);
-/* edits the pending style for the next text, div, or root. lf_begin takes
- * the root style and lf_div takes the div style. after use the pending style
- * resets to zero spacing, transparent background, black text and horizontal
- * layout. unused style expires at lf_end.
- */
+/* returns the pending style for the next element */
 struct lf_style_t *lf_next_style(struct lf_state_t *state);
 void lf_set_next_style(struct lf_state_t *state, struct lf_style_t style);
 
@@ -162,37 +170,44 @@ static inline float _lf_style_padding_y(struct lf_style_t *style, float value) {
   return style->padding_top = style->padding_bottom = value;
 }
 
-#define LF_STYLE_SET(field, style, value) LF_STYLE_SET_##field(style, value)
-#define LF_STYLE_SET_color(style, value) ((style)->color = (value))
+#define LF_STYLE_SET(field, style, value)     LF_STYLE_SET_##field(style, value)
+#define LF_STYLE_SET_color(style, value)      ((style)->color = (value))
 #define LF_STYLE_SET_text_color(style, value) ((style)->text_color = (value))
-#define LF_STYLE_SET_direction(style, value) ((style)->direction = (value))
+#define LF_STYLE_SET_direction(style, value)  ((style)->direction = (value))
+#define LF_STYLE_SET_sizing(style, value)     ((style)->sizing = (value))
+#define LF_STYLE_SET_fixed_size(style, value) ((style)->fixed_size = (value))
+#define LF_STYLE_SET_fixed_size_percent(style, value)                          \
+  ((style)->fixed_size_percent = (value))
 #define LF_STYLE_SET_margin_left(style, value) ((style)->margin_left = (value))
-#define LF_STYLE_SET_margin_right(style, value) ((style)->margin_right = (value))
+#define LF_STYLE_SET_margin_right(style, value)                                \
+  ((style)->margin_right = (value))
 #define LF_STYLE_SET_margin_top(style, value) ((style)->margin_top = (value))
-#define LF_STYLE_SET_margin_bottom(style, value) \
+#define LF_STYLE_SET_margin_bottom(style, value)                               \
   ((style)->margin_bottom = (value))
-#define LF_STYLE_SET_padding_left(style, value) ((style)->padding_left = (value))
-#define LF_STYLE_SET_padding_right(style, value) \
+#define LF_STYLE_SET_padding_left(style, value)                                \
+  ((style)->padding_left = (value))
+#define LF_STYLE_SET_padding_right(style, value)                               \
   ((style)->padding_right = (value))
 #define LF_STYLE_SET_padding_top(style, value) ((style)->padding_top = (value))
-#define LF_STYLE_SET_padding_bottom(style, value) \
+#define LF_STYLE_SET_padding_bottom(style, value)                              \
   ((style)->padding_bottom = (value))
-#define LF_STYLE_SET_margin(style, value) _lf_style_margin((style), (value))
+#define LF_STYLE_SET_margin(style, value)   _lf_style_margin((style), (value))
 #define LF_STYLE_SET_margin_x(style, value) _lf_style_margin_x((style), (value))
 #define LF_STYLE_SET_margin_y(style, value) _lf_style_margin_y((style), (value))
-#define LF_STYLE_SET_padding(style, value) _lf_style_padding((style), (value))
-#define LF_STYLE_SET_padding_x(style, value) _lf_style_padding_x((style), (value))
-#define LF_STYLE_SET_padding_y(style, value) _lf_style_padding_y((style), (value))
+#define LF_STYLE_SET_padding(style, value)  _lf_style_padding((style), (value))
+#define LF_STYLE_SET_padding_x(style, value)                                   \
+  _lf_style_padding_x((style), (value))
+#define LF_STYLE_SET_padding_y(style, value)                                   \
+  _lf_style_padding_y((style), (value))
 
 /* 'margin' and 'padding' fields set all four sides. 'margin_x'/'padding_x' sets
  * left and right, and '_y' sets top and bottom. later assignments override
  * earlier ones on matching sides.
  */
-#define LF_STYLE(state, field, value) \
+#define LF_STYLE(state, field, value)                                          \
   LF_STYLE_SET(field, lf_next_style(state), (value))
 /* begins the leif pass and applies the pending style to the root.
- * after lf_resize_canvas, the root background fills the canvas inside its
- * margins.
+ * the canvas supplied by lf_resize_canvas is the root's parent for sizing.
  */
 void lf_begin(struct lf_state_t *state);
 /* converts a position relative to the current container's content origin
@@ -202,11 +217,13 @@ struct lf_position_t lf_to_screen(const struct lf_state_t *state, float x,
                                   float y);
 /* queues text for lf_end. keep the string valid and unchanged until then. */
 void lf_text(struct lf_state_t *state, const char *text);
-/* begins a div. set its direction with LF_STYLE before opening it.
- * the default is horizontal.
+/* begins a div. fit-parent divs use the space left by earlier siblings along
+ * the parent's stacking axis and fill the other axis, accounting for margins.
+ * note that parent relative sizes fall back to content sizing on an axis whose
+ * parent has no definite size.
  */
 void lf_div(struct lf_state_t *state);
-/* sizes the div to its children and padding, then advances the parent layout. */
+/* resolves the div's final size and advances the parent layout. */
 void lf_div_end(struct lf_state_t *state);
 /* ends the leif pass */
 void lf_end(struct lf_state_t *state);
@@ -329,9 +346,14 @@ struct lf_runara_font_page_t {
 };
 #endif
 
+struct lf_size_t {
+  float width, height;
+};
+
 struct lf_layout_t {
   struct lf_position_t screen_origin;
   float                width, height;
+  struct lf_size_t     box_size; /* negative axes size to content */
   struct lf_style_t    style;
   size_t               background_index;
 };
@@ -674,6 +696,70 @@ static void _lf_layout_allocate(struct lf_layout_t *layout, float width,
   }
 }
 
+static float _lf_fit_axis(float available, float used, float margins,
+                          float fraction) {
+  if (available < 0)
+    return -1;
+
+  if (fraction > 0) {
+    float size = available * fraction;
+    return isfinite(size) ? size : FLT_MAX;
+  }
+
+  float size = available - used - margins;
+  return size > 0 ? size : 0;
+}
+
+static struct lf_size_t _lf_layout_box_size(const struct lf_state_t *state,
+                                            const struct lf_style_t *style) {
+  if (!state->layout_depth && state->canvas_sized &&
+      (!state->canvas_width || !state->canvas_height))
+    return (struct lf_size_t){0};
+
+  float fixed = style->fixed_size;
+  if (fixed > 0 && isfinite(fixed))
+    return (struct lf_size_t){fixed, fixed};
+
+  float percent = style->fixed_size_percent;
+  float fraction = percent > 0 && isfinite(percent) ? percent / 100.0f : 0;
+  if (!fraction && style->sizing == LF_SIZING_FIT_CONTENT)
+    return (struct lf_size_t){-1, -1};
+
+  struct lf_size_t available = {-1, -1};
+  struct lf_size_t used = {0};
+  if (state->layout_depth) {
+    const struct lf_layout_t *parent = &state->layouts[state->layout_depth - 1];
+    available = parent->box_size;
+    if (available.width >= 0) {
+      float width = available.width - parent->style.padding_left -
+                    parent->style.padding_right;
+      available.width = width > 0 ? width : 0;
+    }
+
+    if (available.height >= 0) {
+      float height = available.height - parent->style.padding_top -
+                     parent->style.padding_bottom;
+      available.height = height > 0 ? height : 0;
+    }
+
+    if (parent->style.direction == LF_LAYOUT_VERTICAL)
+      used.height = parent->height;
+    else
+      used.width = parent->width;
+  } else if (state->canvas_sized) {
+    available = (struct lf_size_t){(float)state->canvas_width,
+                                   (float)state->canvas_height};
+  }
+
+  return (struct lf_size_t){
+      .width = _lf_fit_axis(available.width, used.width,
+                            style->margin_left + style->margin_right, fraction),
+      .height =
+          _lf_fit_axis(available.height, used.height,
+                       style->margin_top + style->margin_bottom, fraction),
+  };
+}
+
 static struct lf_draw_command_t *
 _lf_draw_commands_alloc(struct lf_state_t *state, size_t count) {
   size_t index = state->draw_cmds_num;
@@ -710,9 +796,9 @@ static bool _lf_has_background(const struct lf_state_t *state, uint32_t color) {
   return (color & 0xff) && state->render_impl.render_rect;
 }
 
-static struct lf_draw_command_t
-_lf_rect_command(struct lf_position_t position, float width, float height,
-                  uint32_t color) {
+static struct lf_draw_command_t _lf_rect_command(struct lf_position_t position,
+                                                 float width, float height,
+                                                 uint32_t color) {
   return (struct lf_draw_command_t){
       .type = LF_DRAW_COMMAND_RECT,
       .position = position,
@@ -721,13 +807,13 @@ _lf_rect_command(struct lf_position_t position, float width, float height,
   };
 }
 
-static void _lf_layout_open(struct lf_state_t *state,
-                            struct lf_position_t position,
+static void _lf_layout_open(struct lf_state_t       *state,
+                            struct lf_position_t     position,
                             const struct lf_style_t *style) {
   size_t background_index = SIZE_MAX;
   if (_lf_has_background(state, style->color)) {
     /* reserve the command before the children so the background draws first */
-    size_t index = state->draw_cmds_num;
+    size_t                    index = state->draw_cmds_num;
     struct lf_draw_command_t *background = _lf_draw_commands_alloc(state, 1);
     if (background) {
       *background = _lf_rect_command(position, 0, 0, style->color);
@@ -738,30 +824,26 @@ static void _lf_layout_open(struct lf_state_t *state,
   *_lf_layout_current(state) = (struct lf_layout_t){
       .screen_origin = {position.x + style->padding_left,
                         position.y + style->padding_top},
+      .box_size = _lf_layout_box_size(state, style),
       .style = *style,
       .background_index = background_index,
   };
 }
 
-static void _lf_layout_close(struct lf_state_t *state,
+static void _lf_layout_close(struct lf_state_t  *state,
                              struct lf_layout_t *layout) {
   const struct lf_style_t *style = &layout->style;
-  layout->width = style->padding_left + layout->width + style->padding_right;
-  layout->height = style->padding_top + layout->height + style->padding_bottom;
+  layout->width =
+      layout->box_size.width >= 0
+          ? layout->box_size.width
+          : style->padding_left + layout->width + style->padding_right;
+  layout->height =
+      layout->box_size.height >= 0
+          ? layout->box_size.height
+          : style->padding_top + layout->height + style->padding_bottom;
   if (layout->background_index != SIZE_MAX) {
     struct lf_draw_command_t *background =
         &state->draw_cmds[layout->background_index];
-    if (layout == &state->layouts[0] && state->canvas_sized) {
-      if (!state->canvas_width || !state->canvas_height)
-        return;
-
-      background->data.rect.width =
-          (float)state->canvas_width - style->margin_left - style->margin_right;
-      background->data.rect.height =
-          (float)state->canvas_height - style->margin_top - style->margin_bottom;
-      return;
-    }
-
     background->data.rect.width = layout->width;
     background->data.rect.height = layout->height;
   }
@@ -1267,4 +1349,3 @@ void lf_end(struct lf_state_t *state) {
 
 #endif
 #endif
-
