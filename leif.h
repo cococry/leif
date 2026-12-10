@@ -22,14 +22,42 @@ struct rn_state_t;
 #define LEIF_RUNARA_ENABLED 0
 #endif
 
+/* =============================================== */
+/*                   PUBLIC API                    */
+/* =============================================== */
+
+/* colors are packed as 0xRRGGBBAA. */
+#define LF_BLACK UINT32_C(0x000000ff)
+#define LF_WHITE UINT32_C(0xffffffff)
+
+struct lf_position_t {
+  float x, y;
+};
+
 struct lf_render_implementation_t {
   void (*begin_render)(void *ext_state);
+  /* used by renderers that do not provide render_text_colored. */
   void (*render_text)(void *ext_state, float x, float y, const char *text,
                       void *font);
+  /* optional. text with no measure callback takes up no content space. */
+  void (*measure_text)(void *ext_state, const char *text, void *font,
+                       float *o_width, float *o_height);
   void (*end_render)(void *ext_state);
+  void (*render_fini)(void *ext_state);
   void *(*font_load)(void *ext_state, const char *path, uint32_t size_px,
                      uint32_t face_index);
   void (*resize_canvas)(void *ext_state, uint32_t width, uint32_t height);
+  void (*render_text_colored)(void *ext_state, float x, float y,
+                              const char *text, void *font, uint32_t color);
+  void (*render_rect)(void *ext_state, float x, float y, float width,
+                      float height, uint32_t color);
+};
+
+struct lf_style_t {
+  float margin_left, margin_right, margin_top, margin_bottom, padding_left,
+      padding_right, padding_top, padding_bottom;
+  uint32_t color; /* div background */
+  uint32_t text_color;
 };
 
 struct lf_init_options_t {
@@ -47,9 +75,9 @@ struct lf_init_options_t {
 #endif
 };
 
-/* initialize the leif library */ 
+/* initialize the leif library */
 struct lf_state_t *lf_state_init(struct lf_init_options_t *opts);
-/* tear down the leif library */ 
+/* tear down the leif library */
 void lf_state_fini(struct lf_state_t *state);
 
 #if LEIF_RUNARA_ENABLED
@@ -57,23 +85,42 @@ void lf_state_fini(struct lf_state_t *state);
 struct rn_state_t *lf_runara_state(struct lf_state_t *state);
 #endif
 
-/* the canvas dimensions are in pixels. */
+/* resize the canvase. the canvas dimensions are in pixels. */
 void lf_resize_canvas(struct lf_state_t *state, uint32_t width,
                       uint32_t height);
 /* loads a font face at the given pixel size. index zero is the default face.
  * runara font handles belong to the state and stay valid until teardown.
  */
 void *lf_font_load(struct lf_state_t *state, const char *path, uint32_t size_px,
-                  uint32_t face_index);
+                   uint32_t face_index);
 /* selects a font loaded by this state for subsequent text. */
 void lf_use_font(struct lf_state_t *state, void *font);
+/* edits the pending style for the next text or div. after insertion the
+ * pending style resets to zero spacing, transparent background and black text.
+ * a div takes its style when it opens. unused style expires at lf_end.
+ */
+struct lf_style_t *lf_next_style(struct lf_state_t *state);
+void lf_set_next_style(struct lf_state_t *state, struct lf_style_t style);
+#define LF_STYLE(state, field, value) (lf_next_style(state)->field = (value))
 /* begins the leif pass */
 void lf_begin(struct lf_state_t *state);
-/* renders a given text string */
+/* converts a position relative to the current container's content origin
+ * to screen coordinates. the root's content origin is (0, 0).
+ */
+struct lf_position_t lf_to_screen(const struct lf_state_t *state, float x,
+                                  float y);
+/* queues text for lf_end. keep the string valid and unchanged until then. */
 void lf_text(struct lf_state_t *state, const char *text);
+/* begins a div whose children are placed horizontally in a single row. */
+void lf_div(struct lf_state_t *state);
+/* sizes the div to its children and padding, then advances the parent row. */
+void lf_div_end(struct lf_state_t *state);
 /* ends the leif pass */
 void lf_end(struct lf_state_t *state);
 
+/* =============================================== */
+/*               END PUBLIC API                    */
+/* =============================================== */
 #endif
 
 /* the implementation is emitted in one source file with LEIF_IMPLEMENTATION. */
@@ -90,6 +137,8 @@ void lf_end(struct lf_state_t *state);
 #endif
 
 #include <errno.h>
+#include <float.h>
+#include <math.h>
 #include <stdarg.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -146,7 +195,8 @@ typedef char lf_log_path_char_t;
 
 #ifdef LEIF_INTERNAL
 #define LF_LOG(log, level, subsystem, ...)                                     \
-  lf_log_write(log, level, subsystem, __func__, __FILE__, __LINE__, __VA_ARGS__)
+  _lf_log_write(log, level, subsystem, __func__, __FILE__, __LINE__,           \
+                __VA_ARGS__)
 #define LF_TRACE(log, subsystem, ...)                                          \
   LF_LOG(log, LF_LL_TRACE, subsystem, __VA_ARGS__)
 #define LF_INFO(log, subsystem, ...)                                           \
@@ -158,6 +208,10 @@ typedef char lf_log_path_char_t;
 #define LF_FATAL(log, subsystem, ...)                                          \
   LF_LOG(log, LF_LL_FATAL, subsystem, __VA_ARGS__)
 #endif
+
+/* =============================================== */
+/*             INTERNAL STRUCTS/ENUMS              */
+/* =============================================== */
 
 enum lf_log_level_t {
   LF_LL_TRACE,
@@ -182,11 +236,47 @@ struct lf_runara_font_page_t {
 };
 #endif
 
+struct lf_layout_t {
+  struct lf_position_t screen_origin;
+  float                width, height;
+  struct lf_style_t    style;
+  size_t               background_index;
+};
+
+enum lf_draw_command_type_t {
+  LF_DRAW_COMMAND_TEXT = 0,
+  LF_DRAW_COMMAND_RECT = 1,
+};
+
+struct lf_draw_command_t {
+  enum lf_draw_command_type_t type;
+  struct lf_position_t        position;
+  uint32_t                    color;
+  union {
+    struct {
+      const char *value;
+      void       *font;
+    } text;
+    struct {
+      float width, height;
+    } rect;
+  } data;
+};
+
 struct lf_state_t {
   struct lf_log_t                   log;
   struct lf_render_implementation_t render_impl;
   void                             *render_state;
   void                             *current_font;
+
+  struct lf_layout_t layouts[128];
+  size_t             layout_depth;
+  size_t             skipped_divs;
+  struct lf_style_t  next_style;
+
+  struct lf_draw_command_t *draw_cmds;
+  size_t                    draw_cmds_cap;
+  size_t                    draw_cmds_num;
 
 #if LEIF_RUNARA_ENABLED
   struct rn_state_t             *runara;
@@ -197,7 +287,11 @@ struct lf_state_t {
 #endif
 };
 
-static bool lf_log_localtime(struct tm *local) {
+/* =============================================== */
+/*                INTERNAL FUNCTIONS               */
+/* =============================================== */
+
+static bool _lf_log_localtime(struct tm *local) {
   time_t now = time(NULL);
 #ifdef _WIN32
   return localtime_s(local, &now) == 0;
@@ -206,10 +300,10 @@ static bool lf_log_localtime(struct tm *local) {
 #endif
 }
 
-static void lf_log_message(FILE *stream, enum lf_log_level_t level,
-                           const char *subsystem, const char *function,
-                           const char *file, int line, const char *format,
-                           va_list args) {
+static void _lf_log_message(FILE *stream, enum lf_log_level_t level,
+                            const char *subsystem, const char *function,
+                            const char *file, int line, const char *format,
+                            va_list args) {
   static const char *const names[] = {"TRACE", "INFO", "WARNING", "ERROR",
                                       "FATAL"};
   static const char *const colors[] = {"\033[1;32m", "\033[1;36m", "\033[1;33m",
@@ -217,7 +311,7 @@ static void lf_log_message(FILE *stream, enum lf_log_level_t level,
 
   struct tm local;
   char      timebuf[9] = "00:00:00";
-  if (lf_log_localtime(&local))
+  if (_lf_log_localtime(&local))
     strftime(timebuf, sizeof(timebuf), "%H:%M:%S", &local);
 
   bool colorize = stream == stdout || stream == stderr;
@@ -254,9 +348,9 @@ static void lf_log_message(FILE *stream, enum lf_log_level_t level,
 #if defined(__GNUC__) || defined(__clang__)
 __attribute__((format(printf, 7, 8)))
 #endif
-static void lf_log_write(const struct lf_log_t *log, enum lf_log_level_t level,
-                         const char *subsystem, const char *function,
-                         const char *file, int line, const char *format, ...) {
+static void _lf_log_write(const struct lf_log_t *log, enum lf_log_level_t level,
+                          const char *subsystem, const char *function,
+                          const char *file, int line, const char *format, ...) {
   if ((!log->verbose && level < LF_LL_WARN) || (log->quiet && !log->file))
     return;
 
@@ -267,22 +361,22 @@ static void lf_log_write(const struct lf_log_t *log, enum lf_log_level_t level,
   if (log->file) {
     va_list copy;
     va_copy(copy, args);
-    lf_log_message(log->file, level, subsystem, function, file, line, format,
-                   copy);
+    _lf_log_message(log->file, level, subsystem, function, file, line, format,
+                    copy);
     va_end(copy);
   }
 
   if (!log->quiet) {
     FILE *console = level >= LF_LL_ERROR ? stderr : stdout;
-    lf_log_message(console, level, subsystem, function, file, line, format,
-                   args);
+    _lf_log_message(console, level, subsystem, function, file, line, format,
+                    args);
   }
 
   va_end(args);
   errno = saved_errno;
 }
 
-static bool lf_log_mkdir(const lf_log_path_char_t *path) {
+static bool _lf_log_mkdir(const lf_log_path_char_t *path) {
 #ifdef _WIN32
   if (_wmkdir(path) == 0)
     return true;
@@ -309,8 +403,8 @@ static bool lf_log_mkdir(const lf_log_path_char_t *path) {
   return false;
 }
 
-static bool lf_log_mkdirs(lf_log_path_char_t *path, lf_log_path_char_t *end) {
-  if (lf_log_mkdir(path))
+static bool _lf_log_mkdirs(lf_log_path_char_t *path, lf_log_path_char_t *end) {
+  if (_lf_log_mkdir(path))
     return true;
 
   if (errno != ENOENT)
@@ -335,12 +429,12 @@ static bool lf_log_mkdirs(lf_log_path_char_t *path, lf_log_path_char_t *end) {
 
   lf_log_path_char_t separator = *parent;
   *parent = '\0';
-  bool ok = lf_log_mkdirs(path, parent);
+  bool ok = _lf_log_mkdirs(path, parent);
   *parent = separator;
-  return ok && lf_log_mkdir(path);
+  return ok && _lf_log_mkdir(path);
 }
 
-static bool lf_log_open_file(struct lf_log_t *log) {
+static bool _lf_log_open_file(struct lf_log_t *log) {
   const lf_log_path_char_t *suffix = LF_LOG_PATH("");
 #ifdef _WIN32
   const wchar_t *base = _wgetenv(L"LOCALAPPDATA");
@@ -389,7 +483,7 @@ static bool lf_log_open_file(struct lf_log_t *log) {
 
   struct tm          local;
   lf_log_path_char_t timestamp[32];
-  if (!lf_log_localtime(&local) ||
+  if (!_lf_log_localtime(&local) ||
       !LF_LOG_PATH_TIME(timestamp, sizeof(timestamp) / sizeof(*timestamp),
                         LF_LOG_PATH("%Y-%m-%d-%H%M"), &local)) {
     errno = EOVERFLOW;
@@ -408,7 +502,7 @@ static bool lf_log_open_file(struct lf_log_t *log) {
 
   lf_log_path_char_t separator = path[dir_len];
   path[dir_len] = '\0';
-  bool created = lf_log_mkdirs(path, path + dir_len);
+  bool created = _lf_log_mkdirs(path, path + dir_len);
   path[dir_len] = separator;
   if (!created) {
     LF_ERROR(log, "LOG", "cannot create the log directory: %s",
@@ -429,7 +523,7 @@ static bool lf_log_open_file(struct lf_log_t *log) {
   return true;
 }
 
-static void lf_log_close(struct lf_log_t *log) {
+static void _lf_log_close(struct lf_log_t *log) {
   if (!log->file)
     return;
 
@@ -439,8 +533,109 @@ static void lf_log_close(struct lf_log_t *log) {
     LF_ERROR(log, "LOG", "cannot close the log file: %s", strerror(errno));
 }
 
+static const struct lf_style_t _lf_default_style = {.text_color = LF_BLACK};
+
+static struct lf_style_t _lf_take_next_style(struct lf_state_t *state) {
+  struct lf_style_t style = state->next_style;
+  state->next_style = _lf_default_style;
+  return style;
+}
+
+static struct lf_layout_t *_lf_layout_current(struct lf_state_t *state) {
+  return &state->layouts[state->layout_depth];
+}
+
+static const struct lf_layout_t *
+_lf_layout_current_const(const struct lf_state_t *state) {
+  return &state->layouts[state->layout_depth];
+}
+
+static struct lf_position_t _lf_layout_place(const struct lf_layout_t *layout,
+                                             const struct lf_style_t  *style) {
+  return (struct lf_position_t){
+      .x = layout->width + style->margin_left,
+      .y = style->margin_top,
+  };
+}
+
+static void _lf_layout_allocate(struct lf_layout_t *layout, float width,
+                                float height, const struct lf_style_t *style) {
+  layout->width += style->margin_left + width + style->margin_right;
+  float total_height = style->margin_top + height + style->margin_bottom;
+  if (total_height > layout->height)
+    layout->height = total_height;
+}
+
+static size_t _lf_draw_command_push(struct lf_state_t       *state,
+                                    struct lf_draw_command_t command) {
+  if (state->draw_cmds_num == state->draw_cmds_cap) {
+    size_t max_cap = SIZE_MAX / sizeof(*state->draw_cmds);
+    if (state->draw_cmds_cap == max_cap) {
+      LF_ERROR(&state->log, "UI", "draw command capacity exceeded");
+      return SIZE_MAX;
+    }
+
+    size_t cap = state->draw_cmds_cap ? state->draw_cmds_cap * 2 : 32;
+    if (cap > max_cap)
+      cap = max_cap;
+
+    struct lf_draw_command_t *commands =
+        realloc(state->draw_cmds, cap * sizeof(*commands));
+    if (!commands) {
+      LF_ERROR(&state->log, "UI", "cannot allocate draw commands");
+      return SIZE_MAX;
+    }
+
+    state->draw_cmds = commands;
+    state->draw_cmds_cap = cap;
+  }
+
+  size_t index = state->draw_cmds_num++;
+  state->draw_cmds[index] = command;
+  return index;
+}
+
+static void _lf_draw_dispatch(struct lf_state_t              *state,
+                              const struct lf_draw_command_t *command) {
+  const struct lf_render_implementation_t *render = &state->render_impl;
+  void                                    *context = state->render_state;
+  float x = command->position.x, y = command->position.y;
+  switch (command->type) {
+  case LF_DRAW_COMMAND_TEXT:
+    if (render->render_text_colored) {
+      render->render_text_colored(context, x, y, command->data.text.value,
+                                  command->data.text.font, command->color);
+    } else {
+      render->render_text(context, x, y, command->data.text.value,
+                          command->data.text.font);
+    }
+
+    break;
+  case LF_DRAW_COMMAND_RECT:
+    if (command->data.rect.width > 0 && command->data.rect.height > 0)
+      render->render_rect(context, x, y, command->data.rect.width,
+                          command->data.rect.height, command->color);
+
+    break;
+  }
+}
+
+/* =============================================== */
+/*            INTERNAL RUNARA FUNCTIONS            */
+/* =============================================== */
+
 #if LEIF_RUNARA_ENABLED
-static void lf_runara_begin(void *ext_state) {
+static struct rn_color_t _lf_runara_color(uint32_t color) {
+  const float scale = 1.0f / 255.0f;
+  return (struct rn_color_t){
+      .r = (color >> 24) * scale,
+      .g = ((color >> 16) & 0xff) * scale,
+      .b = ((color >> 8) & 0xff) * scale,
+      .a = (color & 0xff) * scale,
+  };
+}
+
+static void _lf_runara_begin(void *ext_state) {
   struct lf_state_t *state = ext_state;
   rn_result_t        result = rn_begin(state->runara);
   if (result != RN_OK) {
@@ -452,20 +647,67 @@ static void lf_runara_begin(void *ext_state) {
   state->runara_frame_active = true;
 }
 
-static void lf_runara_render_text(void *ext_state, float x, float y,
-                                  const char *text, void *font) {
+static void _lf_runara_measure_text(void *ext_state, const char *text,
+                                    void *font, float *width, float *height) {
+  struct lf_state_t                 *state = ext_state;
+  struct rn_text_preserved_layout_t *layout;
+  rn_result_t                        result = rn_text_preserved_layout(
+      state->runara_text, text, *(const rn_text_font_handle_t *)font, FLT_MAX,
+      &layout);
+  if (result == RN_OK) {
+    struct rn_text_layout_metrics_t metrics;
+    result = rn_text_preserved_layout_metrics(layout, &metrics);
+    rn_text_preserved_layout_release(layout);
+    if (result == RN_OK) {
+      *width = metrics.width;
+      *height = metrics.height;
+      return;
+    }
+  }
+
+  LF_ERROR(&state->log, "RUNARA", "cannot measure text: %s",
+           rn_result_to_str(result));
+}
+
+static void _lf_runara_render_text(void *ext_state, float x, float y,
+                                   const char *text, void *font,
+                                   uint32_t color) {
   struct lf_state_t *state = ext_state;
   if (!state->runara_frame_active)
     return;
 
-  rn_result_t result = rn_text_render(state->runara_text, state->runara, x, y,
-                                      text, *(rn_text_font_handle_t *)font);
+  /* the same layout key keeps measurement and drawing in runara's cache */
+  struct rn_text_preserved_layout_t *layout;
+  rn_result_t                        result = rn_text_preserved_layout(
+      state->runara_text, text, *(const rn_text_font_handle_t *)font, FLT_MAX,
+      &layout);
+  if (result == RN_OK) {
+    rn_text_set_color(state->runara_text, _lf_runara_color(color));
+    result = rn_text_render_preserved(state->runara_text, state->runara, x, y,
+                                      layout);
+    rn_text_preserved_layout_release(layout);
+  }
+
   if (result != RN_OK)
     LF_ERROR(&state->log, "RUNARA", "cannot render text: %s",
              rn_result_to_str(result));
 }
 
-static void lf_runara_end(void *ext_state) {
+static void _lf_runara_render_rect(void *ext_state, float x, float y,
+                                   float width, float height, uint32_t color) {
+  struct lf_state_t *state = ext_state;
+  if (!state->runara_frame_active)
+    return;
+
+  struct rn_rect_t rect = {.x = x, .y = y, .width = width, .height = height};
+  rn_result_t      result =
+      rn_draw_rect(state->runara, rect, _lf_runara_color(color));
+  if (result != RN_OK)
+    LF_ERROR(&state->log, "RUNARA", "cannot render rectangle: %s",
+             rn_result_to_str(result));
+}
+
+static void _lf_runara_end(void *ext_state) {
   struct lf_state_t *state = ext_state;
   if (!state->runara_frame_active)
     return;
@@ -477,7 +719,8 @@ static void lf_runara_end(void *ext_state) {
              rn_result_to_str(result));
 }
 
-static bool lf_runara_grow_font_pages(struct lf_state_t *state, size_t needed) {
+static bool _lf_runara_grow_font_pages(struct lf_state_t *state,
+                                       size_t             needed) {
   size_t count = state->runara_font_page_count * 2;
   if (count < needed)
     count = needed;
@@ -496,8 +739,8 @@ static bool lf_runara_grow_font_pages(struct lf_state_t *state, size_t needed) {
   return true;
 }
 
-static void *lf_runara_font_load(void *ext_state, const char *path,
-                                 uint32_t size_px, uint32_t face_index) {
+static void *_lf_runara_font_load(void *ext_state, const char *path,
+                                  uint32_t size_px, uint32_t face_index) {
   struct lf_state_t    *state = ext_state;
   rn_text_font_handle_t font;
   if (rn_text_load_primary_font(state->runara_text, path, size_px, face_index,
@@ -505,9 +748,9 @@ static void *lf_runara_font_load(void *ext_state, const char *path,
     return NULL;
 
   /* the page index follows runara's handle. allocated pages stay in place. */
-  size_t page_index = font / LF_RUNARA_FONTS_PER_PAGE;
-  size_t slot = font % LF_RUNARA_FONTS_PER_PAGE;
-  uint32_t bit = UINT32_C(1) << slot;
+  size_t                        page_index = font / LF_RUNARA_FONTS_PER_PAGE;
+  size_t                        slot = font % LF_RUNARA_FONTS_PER_PAGE;
+  uint32_t                      bit = UINT32_C(1) << slot;
   struct lf_runara_font_page_t *page =
       page_index < state->runara_font_page_count
           ? state->runara_font_pages[page_index]
@@ -523,7 +766,7 @@ static void *lf_runara_font_load(void *ext_state, const char *path,
 
   if (!page) {
     if (page_index >= state->runara_font_page_count &&
-        !lf_runara_grow_font_pages(state, page_index + 1))
+        !_lf_runara_grow_font_pages(state, page_index + 1))
       return NULL;
 
     page = calloc(1, sizeof(*page));
@@ -538,15 +781,15 @@ static void *lf_runara_font_load(void *ext_state, const char *path,
   return &page->handles[slot];
 }
 
-static void lf_runara_resize_canvas(void *ext_state, uint32_t width,
+static void _lf_runara_resize_canvas(void *ext_state, uint32_t width,
                                      uint32_t height) {
   struct lf_state_t  *state = ext_state;
   struct rn_box_u32_t canvas = {.width = width, .height = height};
   rn_canvas_set_bounds(state->runara, &canvas);
 }
 
-static bool lf_runara_init(struct lf_state_t *state,
-                           const struct rn_init_options_t *options) {
+static bool _lf_runara_init(struct lf_state_t              *state,
+                            const struct rn_init_options_t *options) {
   if (!options) {
     LF_ERROR(&state->log, "RUNARA", "missing Runara initialization options");
     return false;
@@ -566,23 +809,29 @@ static bool lf_runara_init(struct lf_state_t *state,
   }
 
   state->render_impl = (struct lf_render_implementation_t){
-      .begin_render = lf_runara_begin,
-      .render_text = lf_runara_render_text,
-      .end_render = lf_runara_end,
-      .font_load = lf_runara_font_load,
-      .resize_canvas = lf_runara_resize_canvas,
+      .begin_render = _lf_runara_begin,
+      .measure_text = _lf_runara_measure_text,
+      .end_render = _lf_runara_end,
+      .font_load = _lf_runara_font_load,
+      .resize_canvas = _lf_runara_resize_canvas,
+      .render_text_colored = _lf_runara_render_text,
+      .render_rect = _lf_runara_render_rect,
   };
   state->render_state = state;
   return true;
 }
 #endif
 
+/* =============================================== */
+/*                 PUBLIC FUNCTIONS                */
+/* =============================================== */
+
 struct lf_state_t *lf_state_init(struct lf_init_options_t *opts) {
   struct lf_log_t log = {0};
   if (opts) {
     log.verbose = opts->log_verbose;
     log.quiet = opts->log_quiet;
-    if (opts->logfile && !lf_log_open_file(&log))
+    if (opts->logfile && !_lf_log_open_file(&log))
       return NULL;
   }
 
@@ -590,22 +839,25 @@ struct lf_state_t *lf_state_init(struct lf_init_options_t *opts) {
   if (!state) {
     int saved_errno = errno;
     LF_ERROR(&log, "STATE", "cannot allocate Leif state");
-    lf_log_close(&log);
+    _lf_log_close(&log);
     errno = saved_errno;
     return NULL;
   }
 
   state->log = log;
+  state->next_style = _lf_default_style;
   LF_INFO(&state->log, "STATE", "allocated Leif state");
 
 #if LEIF_RUNARA_ENABLED
-  if (!lf_runara_init(state, opts ? opts->runara_options : NULL)) {
+  if (!_lf_runara_init(state, opts ? opts->runara_options : NULL)) {
     lf_state_fini(state);
     return NULL;
   }
 #else
   if (!opts || !opts->render_impl.begin_render ||
-      !opts->render_impl.end_render || !opts->render_impl.render_text ||
+      !opts->render_impl.end_render ||
+      (!opts->render_impl.render_text &&
+       !opts->render_impl.render_text_colored) ||
       !opts->render_impl.font_load) {
     LF_ERROR(&state->log, "STATE",
              "custom renderer requires begin, end, text, and font callbacks");
@@ -624,6 +876,9 @@ void lf_state_fini(struct lf_state_t *state) {
   if (!state)
     return;
 
+  if (state->render_impl.render_fini)
+    state->render_impl.render_fini(state->render_state);
+
 #if LEIF_RUNARA_ENABLED
   for (size_t i = 0; i < state->runara_font_page_count; i++) {
     free(state->runara_font_pages[i]);
@@ -635,8 +890,9 @@ void lf_state_fini(struct lf_state_t *state) {
     rn_state_fini(state->runara);
 #endif
 
+  free(state->draw_cmds);
   LF_INFO(&state->log, "STATE", "freeing Leif state");
-  lf_log_close(&state->log);
+  _lf_log_close(&state->log);
   free(state);
 }
 
@@ -656,7 +912,7 @@ void lf_resize_canvas(struct lf_state_t *state, uint32_t width,
 }
 
 void *lf_font_load(struct lf_state_t *state, const char *path, uint32_t size_px,
-                  uint32_t face_index) {
+                   uint32_t face_index) {
   assert(state);
 
   if (!path || !*path || !size_px) {
@@ -665,7 +921,7 @@ void *lf_font_load(struct lf_state_t *state, const char *path, uint32_t size_px,
   }
 
   void *font = state->render_impl.font_load(state->render_state, path, size_px,
-                                           face_index);
+                                            face_index);
   if (!font) {
     LF_ERROR(&state->log, "UI", "cannot load font '%s'", path);
     return NULL;
@@ -679,14 +935,39 @@ void lf_use_font(struct lf_state_t *state, void *font) {
   state->current_font = font;
 }
 
+struct lf_style_t *lf_next_style(struct lf_state_t *state) {
+  assert(state);
+  return &state->next_style;
+}
+
+void lf_set_next_style(struct lf_state_t *state, struct lf_style_t style) {
+  assert(state);
+  state->next_style = style;
+}
+
 void lf_begin(struct lf_state_t *state) {
   assert(state);
 
+  state->layout_depth = 0;
+  state->skipped_divs = 0;
+  state->layouts[0] = (struct lf_layout_t){0};
+  state->draw_cmds_num = 0;
   state->render_impl.begin_render(state->render_state);
+}
+
+struct lf_position_t lf_to_screen(const struct lf_state_t *state, float x,
+                                  float y) {
+  assert(state);
+  struct lf_position_t origin = _lf_layout_current_const(state)->screen_origin;
+  return (struct lf_position_t){.x = origin.x + x, .y = origin.y + y};
 }
 
 void lf_text(struct lf_state_t *state, const char *text) {
   assert(state);
+
+  struct lf_style_t style = _lf_take_next_style(state);
+  if (state->skipped_divs || !text || !*text)
+    return;
 
   if (!state->current_font) {
     LF_ERROR(&state->log, "UI",
@@ -694,14 +975,111 @@ void lf_text(struct lf_state_t *state, const char *text) {
     return;
   }
 
-  state->render_impl.render_text(state->render_state, 0, 0, text,
-                                state->current_font);
+  float width = 0, height = 0;
+  if (state->render_impl.measure_text) {
+    state->render_impl.measure_text(state->render_state, text,
+                                    state->current_font, &width, &height);
+    if (!isfinite(width) || !isfinite(height) || width < 0 || height <= 0)
+      return;
+  }
+
+  struct lf_layout_t  *layout = _lf_layout_current(state);
+  struct lf_position_t position = _lf_layout_place(layout, &style);
+  position = lf_to_screen(state, position.x + style.padding_left,
+                          position.y + style.padding_top);
+  _lf_layout_allocate(layout, width + style.padding_left + style.padding_right,
+                      height + style.padding_top + style.padding_bottom,
+                      &style);
+
+  _lf_draw_command_push(
+      state, (struct lf_draw_command_t){
+                 .type = LF_DRAW_COMMAND_TEXT,
+                 .position = position,
+                 .color = style.text_color,
+                 .data.text = {.value = text, .font = state->current_font},
+             });
+}
+
+void lf_div(struct lf_state_t *state) {
+  assert(state);
+
+  struct lf_style_t style = _lf_take_next_style(state);
+  if (state->layout_depth + 1 ==
+      sizeof(state->layouts) / sizeof(*state->layouts)) {
+    if (state->skipped_divs++ == 0)
+      LF_ERROR(&state->log, "LAYOUT", "maximum div nesting depth exceeded");
+
+    return;
+  }
+
+  struct lf_position_t position =
+      _lf_layout_place(_lf_layout_current(state), &style);
+  position = lf_to_screen(state, position.x, position.y);
+  size_t background_index = SIZE_MAX;
+  if ((style.color & 0xff) && state->render_impl.render_rect) {
+    /* reserve the command before the children so the background draws first */
+    struct lf_draw_command_t background = {
+        .type = LF_DRAW_COMMAND_RECT,
+        .position = position,
+        .color = style.color,
+    };
+    background_index = _lf_draw_command_push(state, background);
+  }
+
+  state->layout_depth++;
+  *_lf_layout_current(state) = (struct lf_layout_t){
+      .screen_origin = {position.x + style.padding_left,
+                        position.y + style.padding_top},
+      .style = style,
+      .background_index = background_index,
+  };
+}
+
+void lf_div_end(struct lf_state_t *state) {
+  assert(state);
+
+  if (state->skipped_divs) {
+    state->skipped_divs--;
+    return;
+  }
+
+  if (!state->layout_depth) {
+    LF_WARN(&state->log, "LAYOUT", "div end without an open div");
+    return;
+  }
+
+  struct lf_layout_t      *layout = _lf_layout_current(state);
+  const struct lf_style_t *style = &layout->style;
+  float width = style->padding_left + layout->width + style->padding_right;
+  float height = style->padding_top + layout->height + style->padding_bottom;
+  if (layout->background_index != SIZE_MAX) {
+    struct lf_draw_command_t *background =
+        &state->draw_cmds[layout->background_index];
+    background->data.rect.width = width;
+    background->data.rect.height = height;
+  }
+
+  state->layout_depth--;
+  _lf_layout_allocate(_lf_layout_current(state), width, height, style);
 }
 
 void lf_end(struct lf_state_t *state) {
   assert(state);
 
+  if (state->layout_depth) {
+    LF_WARN(&state->log, "LAYOUT", "closing unfinished divs at frame end");
+    state->skipped_divs = 0;
+    while (state->layout_depth) {
+      lf_div_end(state);
+    }
+  }
+
+  for (size_t i = 0; i < state->draw_cmds_num; i++) {
+    _lf_draw_dispatch(state, &state->draw_cmds[i]);
+  }
+
   state->render_impl.end_render(state->render_state);
+  state->next_style = _lf_default_style;
 }
 
 #ifdef LEIF_UNDEF_INTERNAL
