@@ -51,9 +51,17 @@ struct rn_state_t;
 /* colors are packed as 0xRRGGBBAA. */
 #define LF_BLACK UINT32_C(0x000000ff)
 #define LF_WHITE UINT32_C(0xffffffff)
+#define LF_RED   UINT32_C(0xff0000ff)
+#define LF_BLUE  UINT32_C(0x0000ffff)
+#define LF_GREEN UINT32_C(0x00ff00ff)
 
 struct lf_position_t {
   float x, y;
+};
+
+enum lf_layout_direction_t {
+  LF_LAYOUT_HORIZONTAL = 0, /* left to right */
+  LF_LAYOUT_VERTICAL,       /* top to bottom */
 };
 
 struct lf_render_implementation_t {
@@ -80,6 +88,7 @@ struct lf_style_t {
       padding_right, padding_top, padding_bottom;
   uint32_t color; /* element background */
   uint32_t text_color;
+  enum lf_layout_direction_t direction; /* div children */
 };
 
 struct lf_init_options_t {
@@ -107,7 +116,7 @@ void lf_state_fini(struct lf_state_t *state);
 struct rn_state_t *lf_runara_state(struct lf_state_t *state);
 #endif
 
-/* resize the canvase. the canvas dimensions are in pixels. */
+/* resizes the canvas in pixels and sets the bounds for the root background. */
 void lf_resize_canvas(struct lf_state_t *state, uint32_t width,
                       uint32_t height);
 /* loads a font face at the given pixel size. index zero is the default face.
@@ -117,9 +126,10 @@ void *lf_font_load(struct lf_state_t *state, const char *path, uint32_t size_px,
                    uint32_t face_index);
 /* selects a font loaded by this state for subsequent text. */
 void lf_use_font(struct lf_state_t *state, void *font);
-/* edits the pending style for the next text or div. after insertion the
- * pending style resets to zero spacing, transparent background and black text.
- * a div takes its style when it opens. unused style expires at lf_end.
+/* edits the pending style for the next text, div, or root. lf_begin takes
+ * the root style and lf_div takes the div style. after use the pending style
+ * resets to zero spacing, transparent background, black text and horizontal
+ * layout. unused style expires at lf_end.
  */
 struct lf_style_t *lf_next_style(struct lf_state_t *state);
 void lf_set_next_style(struct lf_state_t *state, struct lf_style_t style);
@@ -155,6 +165,7 @@ static inline float _lf_style_padding_y(struct lf_style_t *style, float value) {
 #define LF_STYLE_SET(field, style, value) LF_STYLE_SET_##field(style, value)
 #define LF_STYLE_SET_color(style, value) ((style)->color = (value))
 #define LF_STYLE_SET_text_color(style, value) ((style)->text_color = (value))
+#define LF_STYLE_SET_direction(style, value) ((style)->direction = (value))
 #define LF_STYLE_SET_margin_left(style, value) ((style)->margin_left = (value))
 #define LF_STYLE_SET_margin_right(style, value) ((style)->margin_right = (value))
 #define LF_STYLE_SET_margin_top(style, value) ((style)->margin_top = (value))
@@ -179,18 +190,23 @@ static inline float _lf_style_padding_y(struct lf_style_t *style, float value) {
  */
 #define LF_STYLE(state, field, value) \
   LF_STYLE_SET(field, lf_next_style(state), (value))
-/* begins the leif pass */
+/* begins the leif pass and applies the pending style to the root.
+ * after lf_resize_canvas, the root background fills the canvas inside its
+ * margins.
+ */
 void lf_begin(struct lf_state_t *state);
 /* converts a position relative to the current container's content origin
- * to screen coordinates. the root's content origin is (0, 0).
+ * to screen coordinates. the root's margin and padding offset its origin.
  */
 struct lf_position_t lf_to_screen(const struct lf_state_t *state, float x,
                                   float y);
 /* queues text for lf_end. keep the string valid and unchanged until then. */
 void lf_text(struct lf_state_t *state, const char *text);
-/* begins a div whose children are placed horizontally in a single row. */
+/* begins a div. set its direction with LF_STYLE before opening it.
+ * the default is horizontal.
+ */
 void lf_div(struct lf_state_t *state);
-/* sizes the div to its children and padding, then advances the parent row. */
+/* sizes the div to its children and padding, then advances the parent layout. */
 void lf_div_end(struct lf_state_t *state);
 /* ends the leif pass */
 void lf_end(struct lf_state_t *state);
@@ -345,6 +361,8 @@ struct lf_state_t {
   struct lf_render_implementation_t render_impl;
   void                             *render_state;
   void                             *current_font;
+  uint32_t                          canvas_width, canvas_height;
+  bool                              canvas_sized;
 
   struct lf_layout_t layouts[128];
   size_t             layout_depth;
@@ -629,18 +647,31 @@ _lf_layout_current_const(const struct lf_state_t *state) {
 
 static struct lf_position_t _lf_layout_place(const struct lf_layout_t *layout,
                                              const struct lf_style_t  *style) {
-  return (struct lf_position_t){
-      .x = layout->width + style->margin_left,
+  struct lf_position_t position = {
+      .x = style->margin_left,
       .y = style->margin_top,
   };
+  if (layout->style.direction == LF_LAYOUT_VERTICAL)
+    position.y += layout->height;
+  else
+    position.x += layout->width;
+
+  return position;
 }
 
 static void _lf_layout_allocate(struct lf_layout_t *layout, float width,
                                 float height, const struct lf_style_t *style) {
-  layout->width += style->margin_left + width + style->margin_right;
+  float total_width = style->margin_left + width + style->margin_right;
   float total_height = style->margin_top + height + style->margin_bottom;
-  if (total_height > layout->height)
-    layout->height = total_height;
+  if (layout->style.direction == LF_LAYOUT_VERTICAL) {
+    layout->height += total_height;
+    if (total_width > layout->width)
+      layout->width = total_width;
+  } else {
+    layout->width += total_width;
+    if (total_height > layout->height)
+      layout->height = total_height;
+  }
 }
 
 static struct lf_draw_command_t *
@@ -688,6 +719,52 @@ _lf_rect_command(struct lf_position_t position, float width, float height,
       .color = color,
       .data.rect = {.width = width, .height = height},
   };
+}
+
+static void _lf_layout_open(struct lf_state_t *state,
+                            struct lf_position_t position,
+                            const struct lf_style_t *style) {
+  size_t background_index = SIZE_MAX;
+  if (_lf_has_background(state, style->color)) {
+    /* reserve the command before the children so the background draws first */
+    size_t index = state->draw_cmds_num;
+    struct lf_draw_command_t *background = _lf_draw_commands_alloc(state, 1);
+    if (background) {
+      *background = _lf_rect_command(position, 0, 0, style->color);
+      background_index = index;
+    }
+  }
+
+  *_lf_layout_current(state) = (struct lf_layout_t){
+      .screen_origin = {position.x + style->padding_left,
+                        position.y + style->padding_top},
+      .style = *style,
+      .background_index = background_index,
+  };
+}
+
+static void _lf_layout_close(struct lf_state_t *state,
+                             struct lf_layout_t *layout) {
+  const struct lf_style_t *style = &layout->style;
+  layout->width = style->padding_left + layout->width + style->padding_right;
+  layout->height = style->padding_top + layout->height + style->padding_bottom;
+  if (layout->background_index != SIZE_MAX) {
+    struct lf_draw_command_t *background =
+        &state->draw_cmds[layout->background_index];
+    if (layout == &state->layouts[0] && state->canvas_sized) {
+      if (!state->canvas_width || !state->canvas_height)
+        return;
+
+      background->data.rect.width =
+          (float)state->canvas_width - style->margin_left - style->margin_right;
+      background->data.rect.height =
+          (float)state->canvas_height - style->margin_top - style->margin_bottom;
+      return;
+    }
+
+    background->data.rect.width = layout->width;
+    background->data.rect.height = layout->height;
+  }
 }
 
 static void _lf_draw_dispatch(struct lf_state_t              *state,
@@ -1002,6 +1079,9 @@ void lf_resize_canvas(struct lf_state_t *state, uint32_t width,
                       uint32_t height) {
   assert(state);
 
+  state->canvas_width = width;
+  state->canvas_height = height;
+  state->canvas_sized = true;
   if (state->render_impl.resize_canvas)
     state->render_impl.resize_canvas(state->render_state, width, height);
 }
@@ -1045,8 +1125,11 @@ void lf_begin(struct lf_state_t *state) {
 
   state->layout_depth = 0;
   state->skipped_divs = 0;
-  state->layouts[0] = (struct lf_layout_t){0};
   state->draw_cmds_num = 0;
+  struct lf_style_t style = _lf_take_next_style(state);
+  _lf_layout_open(state,
+                  (struct lf_position_t){style.margin_left, style.margin_top},
+                  &style);
   state->render_impl.begin_render(state->render_state);
 }
 
@@ -1120,24 +1203,8 @@ void lf_div(struct lf_state_t *state) {
   struct lf_position_t position =
       _lf_layout_place(_lf_layout_current(state), &style);
   position = lf_to_screen(state, position.x, position.y);
-  size_t background_index = SIZE_MAX;
-  if (_lf_has_background(state, style.color)) {
-    /* reserve the command before the children so the background draws first */
-    size_t index = state->draw_cmds_num;
-    struct lf_draw_command_t *background = _lf_draw_commands_alloc(state, 1);
-    if (background) {
-      *background = _lf_rect_command(position, 0, 0, style.color);
-      background_index = index;
-    }
-  }
-
   state->layout_depth++;
-  *_lf_layout_current(state) = (struct lf_layout_t){
-      .screen_origin = {position.x + style.padding_left,
-                        position.y + style.padding_top},
-      .style = style,
-      .background_index = background_index,
-  };
+  _lf_layout_open(state, position, &style);
 }
 
 void lf_div_end(struct lf_state_t *state) {
@@ -1153,19 +1220,11 @@ void lf_div_end(struct lf_state_t *state) {
     return;
   }
 
-  struct lf_layout_t      *layout = _lf_layout_current(state);
-  const struct lf_style_t *style = &layout->style;
-  float width = style->padding_left + layout->width + style->padding_right;
-  float height = style->padding_top + layout->height + style->padding_bottom;
-  if (layout->background_index != SIZE_MAX) {
-    struct lf_draw_command_t *background =
-        &state->draw_cmds[layout->background_index];
-    background->data.rect.width = width;
-    background->data.rect.height = height;
-  }
-
+  struct lf_layout_t *layout = _lf_layout_current(state);
+  _lf_layout_close(state, layout);
   state->layout_depth--;
-  _lf_layout_allocate(_lf_layout_current(state), width, height, style);
+  _lf_layout_allocate(_lf_layout_current(state), layout->width, layout->height,
+                      &layout->style);
 }
 
 void lf_end(struct lf_state_t *state) {
@@ -1179,6 +1238,7 @@ void lf_end(struct lf_state_t *state) {
     }
   }
 
+  _lf_layout_close(state, &state->layouts[0]);
   for (size_t i = 0; i < state->draw_cmds_num; i++) {
     _lf_draw_dispatch(state, &state->draw_cmds[i]);
   }
