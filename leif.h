@@ -78,7 +78,7 @@ struct lf_render_implementation_t {
 struct lf_style_t {
   float margin_left, margin_right, margin_top, margin_bottom, padding_left,
       padding_right, padding_top, padding_bottom;
-  uint32_t color; /* div background */
+  uint32_t color; /* element background */
   uint32_t text_color;
 };
 
@@ -123,7 +123,62 @@ void lf_use_font(struct lf_state_t *state, void *font);
  */
 struct lf_style_t *lf_next_style(struct lf_state_t *state);
 void lf_set_next_style(struct lf_state_t *state, struct lf_style_t style);
-#define LF_STYLE(state, field, value) (lf_next_style(state)->field = (value))
+
+static inline float _lf_style_margin(struct lf_style_t *style, float value) {
+  style->margin_left = style->margin_right = value;
+  style->margin_top = style->margin_bottom = value;
+  return value;
+}
+
+static inline float _lf_style_margin_x(struct lf_style_t *style, float value) {
+  return style->margin_left = style->margin_right = value;
+}
+
+static inline float _lf_style_margin_y(struct lf_style_t *style, float value) {
+  return style->margin_top = style->margin_bottom = value;
+}
+
+static inline float _lf_style_padding(struct lf_style_t *style, float value) {
+  style->padding_left = style->padding_right = value;
+  style->padding_top = style->padding_bottom = value;
+  return value;
+}
+
+static inline float _lf_style_padding_x(struct lf_style_t *style, float value) {
+  return style->padding_left = style->padding_right = value;
+}
+
+static inline float _lf_style_padding_y(struct lf_style_t *style, float value) {
+  return style->padding_top = style->padding_bottom = value;
+}
+
+#define LF_STYLE_SET(field, style, value) LF_STYLE_SET_##field(style, value)
+#define LF_STYLE_SET_color(style, value) ((style)->color = (value))
+#define LF_STYLE_SET_text_color(style, value) ((style)->text_color = (value))
+#define LF_STYLE_SET_margin_left(style, value) ((style)->margin_left = (value))
+#define LF_STYLE_SET_margin_right(style, value) ((style)->margin_right = (value))
+#define LF_STYLE_SET_margin_top(style, value) ((style)->margin_top = (value))
+#define LF_STYLE_SET_margin_bottom(style, value) \
+  ((style)->margin_bottom = (value))
+#define LF_STYLE_SET_padding_left(style, value) ((style)->padding_left = (value))
+#define LF_STYLE_SET_padding_right(style, value) \
+  ((style)->padding_right = (value))
+#define LF_STYLE_SET_padding_top(style, value) ((style)->padding_top = (value))
+#define LF_STYLE_SET_padding_bottom(style, value) \
+  ((style)->padding_bottom = (value))
+#define LF_STYLE_SET_margin(style, value) _lf_style_margin((style), (value))
+#define LF_STYLE_SET_margin_x(style, value) _lf_style_margin_x((style), (value))
+#define LF_STYLE_SET_margin_y(style, value) _lf_style_margin_y((style), (value))
+#define LF_STYLE_SET_padding(style, value) _lf_style_padding((style), (value))
+#define LF_STYLE_SET_padding_x(style, value) _lf_style_padding_x((style), (value))
+#define LF_STYLE_SET_padding_y(style, value) _lf_style_padding_y((style), (value))
+
+/* 'margin' and 'padding' fields set all four sides. 'margin_x'/'padding_x' sets
+ * left and right, and '_y' sets top and bottom. later assignments override
+ * earlier ones on matching sides.
+ */
+#define LF_STYLE(state, field, value) \
+  LF_STYLE_SET(field, lf_next_style(state), (value))
 /* begins the leif pass */
 void lf_begin(struct lf_state_t *state);
 /* converts a position relative to the current container's content origin
@@ -588,33 +643,51 @@ static void _lf_layout_allocate(struct lf_layout_t *layout, float width,
     layout->height = total_height;
 }
 
-static size_t _lf_draw_command_push(struct lf_state_t       *state,
-                                    struct lf_draw_command_t command) {
-  if (state->draw_cmds_num == state->draw_cmds_cap) {
+static struct lf_draw_command_t *
+_lf_draw_commands_alloc(struct lf_state_t *state, size_t count) {
+  size_t index = state->draw_cmds_num;
+  if (count > state->draw_cmds_cap - index) {
     size_t max_cap = SIZE_MAX / sizeof(*state->draw_cmds);
-    if (state->draw_cmds_cap == max_cap) {
+    if (count > max_cap - index) {
       LF_ERROR(&state->log, "UI", "draw command capacity exceeded");
-      return SIZE_MAX;
+      return NULL;
     }
 
     size_t cap = state->draw_cmds_cap ? state->draw_cmds_cap * 2 : 32;
     if (cap > max_cap)
       cap = max_cap;
 
+    if (cap < index + count)
+      cap = index + count;
+
     struct lf_draw_command_t *commands =
         realloc(state->draw_cmds, cap * sizeof(*commands));
     if (!commands) {
       LF_ERROR(&state->log, "UI", "cannot allocate draw commands");
-      return SIZE_MAX;
+      return NULL;
     }
 
     state->draw_cmds = commands;
     state->draw_cmds_cap = cap;
   }
 
-  size_t index = state->draw_cmds_num++;
-  state->draw_cmds[index] = command;
-  return index;
+  state->draw_cmds_num += count;
+  return &state->draw_cmds[index];
+}
+
+static bool _lf_has_background(const struct lf_state_t *state, uint32_t color) {
+  return (color & 0xff) && state->render_impl.render_rect;
+}
+
+static struct lf_draw_command_t
+_lf_rect_command(struct lf_position_t position, float width, float height,
+                  uint32_t color) {
+  return (struct lf_draw_command_t){
+      .type = LF_DRAW_COMMAND_RECT,
+      .position = position,
+      .color = color,
+      .data.rect = {.width = width, .height = height},
+  };
 }
 
 static void _lf_draw_dispatch(struct lf_state_t              *state,
@@ -1007,19 +1080,29 @@ void lf_text(struct lf_state_t *state, const char *text) {
 
   struct lf_layout_t  *layout = _lf_layout_current(state);
   struct lf_position_t position = _lf_layout_place(layout, &style);
-  position = lf_to_screen(state, position.x + style.padding_left,
-                          position.y + style.padding_top);
-  _lf_layout_allocate(layout, width + style.padding_left + style.padding_right,
-                      height + style.padding_top + style.padding_bottom,
-                      &style);
+  position = lf_to_screen(state, position.x, position.y);
+  width = width + style.padding_left + style.padding_right;
+  height = height + style.padding_top + style.padding_bottom;
+  _lf_layout_allocate(layout, width, height, &style);
 
-  _lf_draw_command_push(
-      state, (struct lf_draw_command_t){
-                 .type = LF_DRAW_COMMAND_TEXT,
-                 .position = position,
-                 .color = style.text_color,
-                 .data.text = {.value = text, .font = state->current_font},
-             });
+  bool has_background = _lf_has_background(state, style.color);
+  struct lf_draw_command_t *command =
+      _lf_draw_commands_alloc(state, has_background ? 2 : 1);
+  if (!command)
+    return;
+
+  if (has_background) {
+    *command = _lf_rect_command(position, width, height, style.color);
+    command++;
+  }
+
+  *command = (struct lf_draw_command_t){
+      .type = LF_DRAW_COMMAND_TEXT,
+      .position = {position.x + style.padding_left,
+                   position.y + style.padding_top},
+      .color = style.text_color,
+      .data.text = {.value = text, .font = state->current_font},
+  };
 }
 
 void lf_div(struct lf_state_t *state) {
@@ -1038,14 +1121,14 @@ void lf_div(struct lf_state_t *state) {
       _lf_layout_place(_lf_layout_current(state), &style);
   position = lf_to_screen(state, position.x, position.y);
   size_t background_index = SIZE_MAX;
-  if ((style.color & 0xff) && state->render_impl.render_rect) {
+  if (_lf_has_background(state, style.color)) {
     /* reserve the command before the children so the background draws first */
-    struct lf_draw_command_t background = {
-        .type = LF_DRAW_COMMAND_RECT,
-        .position = position,
-        .color = style.color,
-    };
-    background_index = _lf_draw_command_push(state, background);
+    size_t index = state->draw_cmds_num;
+    struct lf_draw_command_t *background = _lf_draw_commands_alloc(state, 1);
+    if (background) {
+      *background = _lf_rect_command(position, 0, 0, style.color);
+      background_index = index;
+    }
   }
 
   state->layout_depth++;
