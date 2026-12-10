@@ -55,6 +55,19 @@ struct rn_state_t;
 #define LF_BLUE  UINT32_C(0x0000ffff)
 #define LF_GREEN UINT32_C(0x00ff00ff)
 
+#define LF_MOUSE_BUTTON_1         0
+#define LF_MOUSE_BUTTON_2         1
+#define LF_MOUSE_BUTTON_3         2
+#define LF_MOUSE_BUTTON_4         3
+#define LF_MOUSE_BUTTON_5         4
+#define LF_MOUSE_BUTTON_6         5
+#define LF_MOUSE_BUTTON_7         6
+#define LF_MOUSE_BUTTON_8         7
+#define LF_MOUSE_BUTTON_LAST      LF_MOUSE_BUTTON_8
+#define LF_MOUSE_BUTTON_LEFT      LF_MOUSE_BUTTON_1
+#define LF_MOUSE_BUTTON_RIGHT     LF_MOUSE_BUTTON_2
+#define LF_MOUSE_BUTTON_MIDDLE    LF_MOUSE_BUTTON_3
+
 struct lf_position_t {
   float x, y;
 };
@@ -71,6 +84,13 @@ enum lf_layout_direction_t {
 enum lf_sizing_t {
   LF_SIZING_FIT_PARENT = 0,
   LF_SIZING_FIT_CONTENT, /* children and padding */
+};
+
+struct lf_input_implementation_t {
+  void (*get_cursor_pos)(void *user_data, float *o_x, float *o_y);
+  bool (*is_button_down)(void *user_data, uint8_t button);
+  bool (*button_went_down)(void *user_data, uint8_t button);
+  bool (*button_released)(void *user_data, uint8_t button);
 };
 
 struct lf_render_implementation_t {
@@ -94,6 +114,16 @@ struct lf_render_implementation_t {
    * rectangle during the call. NULL clears the clip.
    */
   void (*set_text_clip)(void *ext_state, const struct lf_rect_t *clip);
+  /* optional pair. Leif passes the same positive max_width to measurement
+   * and drawing. the regular text callbacks are used without both hooks
+   * or a positive width limit.
+   */
+  void (*measure_text_wrapped)(void *ext_state, const char *text, void *font,
+                               float max_width, float *o_width,
+                               float *o_height);
+  void (*render_text_wrapped)(void *ext_state, float x, float y,
+                              const char *text, void *font, float max_width,
+                              uint32_t color);
 };
 
 struct lf_style_t {
@@ -118,6 +148,11 @@ struct lf_init_options_t {
 
   /* the callback table and its context are used in custom renderer mode. */
   struct lf_render_implementation_t render_impl;
+  /* optional input implementation. specify this if you intend to write
+   * interactive UIs */
+  struct lf_input_implementation_t *input_impl;
+  void                             *input_user_data;
+
   void                             *render_state;
 
 #if LEIF_RUNARA_ENABLED
@@ -149,6 +184,11 @@ void lf_use_font(struct lf_state_t *state, void *font);
 /* returns the pending style for the next element */
 struct lf_style_t *lf_next_style(struct lf_state_t *state);
 void lf_set_next_style(struct lf_state_t *state, struct lf_style_t style);
+
+/* returns wether or not the button was pressed. it also renders the button and
+ * adds it to the layout. IMPORTANT: you have to supply an input implementation
+ * at initialization time, otherwise calling this will assert(false) */
+bool lf_button(struct lf_state_t *state, const char *label);
 
 static inline float _lf_style_margin(struct lf_style_t *style, float value) {
   style->margin_left = style->margin_right = value;
@@ -223,7 +263,9 @@ void lf_begin(struct lf_state_t *state);
  */
 struct lf_position_t lf_to_screen(const struct lf_state_t *state, float x,
                                   float y);
-/* queues text for lf_end. keep the string valid and unchanged until then. */
+/* queues text for lf_end. wraps to the available content width when supported
+ * by the renderer. keep the string valid and unchanged until lf_end.
+ */
 void lf_text(struct lf_state_t *state, const char *text);
 /* begins a div. fit-parent divs use the space left by earlier siblings along
  * the parent's stacking axis and fill the other axis, accounting for margins.
@@ -232,8 +274,9 @@ void lf_text(struct lf_state_t *state, const char *text);
  * including padding.
  */
 void lf_div(struct lf_state_t *state);
-/* resolves the div's final size and advances the parent layout. */
-void lf_div_end(struct lf_state_t *state);
+/* resolves the div's final size and advances the parent layout. also returns
+ * the resolved final size. */
+struct lf_rect_t lf_div_end(struct lf_state_t *state);
 /* ends the leif pass */
 void lf_end(struct lf_state_t *state);
 
@@ -362,7 +405,8 @@ struct lf_size_t {
 struct lf_layout_t {
   struct lf_position_t screen_origin;
   float                width, height;
-  struct lf_size_t     box_size; /* negative axes size to content */
+  float                wrap_width; /* content width limit, or negative */
+  struct lf_size_t     box_size;   /* negative axes size to content */
   struct lf_style_t    style;
   size_t               command_index;
 };
@@ -381,6 +425,7 @@ struct lf_draw_command_t {
     struct {
       const char *value;
       void       *font;
+      float       wrap_width;
     } text;
     struct {
       float  width, height;
@@ -398,6 +443,10 @@ struct lf_state_t {
   struct lf_log_t                   log;
   struct lf_render_implementation_t render_impl;
   void                             *render_state;
+
+  struct lf_input_implementation_t *input_impl;
+  void                             *input_user_data;
+
   void                             *current_font;
   uint32_t                          canvas_width, canvas_height;
   bool                              canvas_sized;
@@ -726,6 +775,32 @@ static float _lf_fit_axis(float available, float used, float margins,
   return size > 0 ? size : 0;
 }
 
+static float _lf_layout_remaining_width(const struct lf_layout_t *layout,
+                                        const struct lf_style_t  *style) {
+  float used =
+      layout->style.direction == LF_LAYOUT_HORIZONTAL ? layout->width : 0;
+  return _lf_fit_axis(layout->wrap_width, used,
+                      style->margin_left + style->margin_right, 0);
+}
+
+static float _lf_layout_wrap_width(const struct lf_state_t *state,
+                                   const struct lf_style_t *style,
+                                   float                    width) {
+  if (width < 0) {
+    /* fit-content layouts inherit a limit from the available horizontal space
+     */
+    if (state->layout_depth) {
+      width = _lf_layout_remaining_width(
+          &state->layouts[state->layout_depth - 1], style);
+    } else if (state->canvas_sized) {
+      width = _lf_fit_axis((float)state->canvas_width, 0,
+                           style->margin_left + style->margin_right, 0);
+    }
+  }
+
+  return _lf_fit_axis(width, 0, style->padding_left + style->padding_right, 0);
+}
+
 static struct lf_size_t _lf_layout_box_size(const struct lf_state_t *state,
                                             const struct lf_style_t *style) {
   if (!state->layout_depth && state->canvas_sized &&
@@ -841,10 +916,12 @@ static void _lf_layout_open(struct lf_state_t       *state,
     }
   }
 
+  struct lf_size_t box_size = _lf_layout_box_size(state, style);
   *_lf_layout_current(state) = (struct lf_layout_t){
       .screen_origin = {position.x + style->padding_left,
                         position.y + style->padding_top},
-      .box_size = _lf_layout_box_size(state, style),
+      .wrap_width = _lf_layout_wrap_width(state, style, box_size.width),
+      .box_size = box_size,
       .style = *style,
       .command_index = command_index,
   };
@@ -930,7 +1007,11 @@ static void _lf_draw_dispatch(struct lf_state_t *state) {
         text_clip_set = clip != NULL;
       }
 
-      if (render->render_text_colored) {
+      if (command->data.text.wrap_width > 0) {
+        render->render_text_wrapped(
+            context, x, y, command->data.text.value, command->data.text.font,
+            command->data.text.wrap_width, command->color);
+      } else if (render->render_text_colored) {
         render->render_text_colored(context, x, y, command->data.text.value,
                                     command->data.text.font, command->color);
       } else {
@@ -994,12 +1075,13 @@ static void _lf_runara_begin(void *ext_state) {
   state->runara_frame_active = true;
 }
 
-static void _lf_runara_measure_text(void *ext_state, const char *text,
-                                    void *font, float *width, float *height) {
+static void _lf_runara_measure_text_wrapped(void *ext_state, const char *text,
+                                            void *font, float max_width,
+                                            float *width, float *height) {
   struct lf_state_t                 *state = ext_state;
   struct rn_text_preserved_layout_t *layout;
   rn_result_t                        result = rn_text_preserved_layout(
-      state->runara_text, text, *(const rn_text_font_handle_t *)font, FLT_MAX,
+      state->runara_text, text, *(const rn_text_font_handle_t *)font, max_width,
       &layout);
   if (result == RN_OK) {
     struct rn_text_layout_metrics_t metrics;
@@ -1016,6 +1098,12 @@ static void _lf_runara_measure_text(void *ext_state, const char *text,
            rn_result_to_str(result));
 }
 
+static void _lf_runara_measure_text(void *ext_state, const char *text,
+                                    void *font, float *width, float *height) {
+  _lf_runara_measure_text_wrapped(ext_state, text, font, FLT_MAX, width,
+                                  height);
+}
+
 static void _lf_runara_set_text_clip(void                   *ext_state,
                                      const struct lf_rect_t *clip) {
   struct lf_state_t *state = ext_state;
@@ -1030,9 +1118,9 @@ static void _lf_runara_set_text_clip(void                   *ext_state,
              rn_result_to_str(result));
 }
 
-static void _lf_runara_render_text(void *ext_state, float x, float y,
-                                   const char *text, void *font,
-                                   uint32_t color) {
+static void _lf_runara_render_text_wrapped(void *ext_state, float x, float y,
+                                           const char *text, void *font,
+                                           float max_width, uint32_t color) {
   struct lf_state_t *state = ext_state;
   if (!state->runara_frame_active)
     return;
@@ -1040,7 +1128,7 @@ static void _lf_runara_render_text(void *ext_state, float x, float y,
   /* the same layout key keeps measurement and drawing in runara's cache */
   struct rn_text_preserved_layout_t *layout;
   rn_result_t                        result = rn_text_preserved_layout(
-      state->runara_text, text, *(const rn_text_font_handle_t *)font, FLT_MAX,
+      state->runara_text, text, *(const rn_text_font_handle_t *)font, max_width,
       &layout);
   if (result == RN_OK) {
     rn_text_set_color(state->runara_text, _lf_runara_color(color));
@@ -1052,6 +1140,12 @@ static void _lf_runara_render_text(void *ext_state, float x, float y,
   if (result != RN_OK)
     LF_ERROR(&state->log, "RUNARA", "cannot render text: %s",
              rn_result_to_str(result));
+}
+
+static void _lf_runara_render_text(void *ext_state, float x, float y,
+                                   const char *text, void *font,
+                                   uint32_t color) {
+  _lf_runara_render_text_wrapped(ext_state, x, y, text, font, FLT_MAX, color);
 }
 
 static void _lf_runara_render_rect(void *ext_state, float x, float y,
@@ -1178,6 +1272,8 @@ static bool _lf_runara_init(struct lf_state_t              *state,
       .render_text_colored = _lf_runara_render_text,
       .render_rect = _lf_runara_render_rect,
       .set_text_clip = _lf_runara_set_text_clip,
+      .measure_text_wrapped = _lf_runara_measure_text_wrapped,
+      .render_text_wrapped = _lf_runara_render_text_wrapped,
   };
   state->render_state = state;
   return true;
@@ -1230,6 +1326,9 @@ struct lf_state_t *lf_state_init(struct lf_init_options_t *opts) {
   state->render_impl = opts->render_impl;
   state->render_state = opts->render_state;
 #endif
+
+  state->input_impl = opts->input_impl;
+  state->input_user_data = opts->input_user_data;
 
   return state;
 }
@@ -1310,6 +1409,33 @@ void lf_set_next_style(struct lf_state_t *state, struct lf_style_t style) {
   state->next_style = style;
 }
 
+bool _lf_point_intersects_rect(struct lf_position_t point,
+                              struct lf_rect_t     rect) {
+  return point.x >= rect.x && point.x <= rect.x + rect.width &&
+          point.y >= rect.y && point.y <= rect.y + rect.height;
+}
+
+bool lf_button(struct lf_state_t *state, const char *label) {
+  assert(state && state->input_impl && state->input_impl->get_cursor_pos &&
+         state->input_impl->button_released);
+
+  LF_STYLE(state, sizing, LF_SIZING_FIT_CONTENT);
+  LF_STYLE(state, direction, LF_LAYOUT_HORIZONTAL);
+  LF_STYLE(state, color, LF_WHITE);
+  LF_STYLE(state, text_color, LF_BLACK);
+  lf_div(state);
+  lf_text(state, label);
+  struct lf_rect_t rect = lf_div_end(state);
+
+  struct lf_position_t cursor = {0};
+  state->input_impl->get_cursor_pos(state->input_user_data, &cursor.x,
+                                    &cursor.y);
+  return 
+    state->input_impl->button_released(state->input_user_data,
+                                            LF_MOUSE_BUTTON_LEFT) && 
+         _lf_point_intersects_rect(cursor, rect);
+}
+
 void lf_begin(struct lf_state_t *state) {
   assert(state);
 
@@ -1343,15 +1469,35 @@ void lf_text(struct lf_state_t *state, const char *text) {
     return;
   }
 
+  const struct lf_render_implementation_t *render = &state->render_impl;
+  struct lf_layout_t                      *layout = _lf_layout_current(state);
+  float                                    wrap_width = 0;
+  if (render->measure_text_wrapped && render->render_text_wrapped) {
+    float available = _lf_layout_remaining_width(layout, &style);
+    available =
+        _lf_fit_axis(available, 0, style.padding_left + style.padding_right, 0);
+    if (available > 0 && isfinite(available))
+      wrap_width = available;
+  }
+
   float width = 0, height = 0;
-  if (state->render_impl.measure_text) {
-    state->render_impl.measure_text(state->render_state, text,
-                                    state->current_font, &width, &height);
+  if (wrap_width > 0 || render->measure_text) {
+    if (wrap_width > 0) {
+      render->measure_text_wrapped(state->render_state, text,
+                                   state->current_font, wrap_width, &width,
+                                   &height);
+    } else {
+      render->measure_text(state->render_state, text, state->current_font,
+                           &width, &height);
+    }
+
     if (!isfinite(width) || !isfinite(height) || width < 0 || height <= 0)
       return;
   }
 
-  struct lf_layout_t  *layout = _lf_layout_current(state);
+  if (wrap_width > 0 && width > wrap_width)
+    width = wrap_width;
+
   struct lf_position_t position = _lf_layout_place(layout, &style);
   position = lf_to_screen(state, position.x, position.y);
   width = width + style.padding_left + style.padding_right;
@@ -1376,7 +1522,9 @@ void lf_text(struct lf_state_t *state, const char *text) {
       .position = {position.x + style.padding_left,
                    position.y + style.padding_top},
       .color = style.text_color,
-      .data.text = {.value = text, .font = state->current_font},
+      .data.text = {.value = text,
+                    .font = state->current_font,
+                    .wrap_width = wrap_width},
   };
 }
 
@@ -1399,24 +1547,37 @@ void lf_div(struct lf_state_t *state) {
   _lf_layout_open(state, position, &style);
 }
 
-void lf_div_end(struct lf_state_t *state) {
+struct lf_rect_t lf_div_end(struct lf_state_t *state) {
   assert(state);
 
+  struct lf_rect_t ret = {0};
   if (state->skipped_divs) {
     state->skipped_divs--;
-    return;
+    return ret; 
   }
 
   if (!state->layout_depth) {
     LF_WARN(&state->log, "LAYOUT", "div end without an open div");
-    return;
+    return ret; 
   }
 
   struct lf_layout_t *layout = _lf_layout_current(state);
+
+  ret = (struct lf_rect_t){
+      .width = layout->width + layout->style.padding_bottom +
+               layout->style.padding_top,
+      .height = layout->height + layout->style.padding_right +
+                layout->style.padding_left,
+      .x = layout->screen_origin.x - layout->style.padding_left,
+      .y = layout->screen_origin.y - layout->style.padding_top,
+  };
+
   _lf_layout_close(state, layout);
   state->layout_depth--;
   _lf_layout_allocate(_lf_layout_current(state), layout->width, layout->height,
                       &layout->style);
+
+  return ret;
 }
 
 void lf_end(struct lf_state_t *state) {
@@ -1456,4 +1617,3 @@ void lf_end(struct lf_state_t *state) {
 
 #endif
 #endif
-
