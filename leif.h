@@ -59,6 +59,10 @@ struct lf_position_t {
   float x, y;
 };
 
+struct lf_rect_t {
+  float x, y, width, height;
+};
+
 enum lf_layout_direction_t {
   LF_LAYOUT_HORIZONTAL = 0, /* left to right */
   LF_LAYOUT_VERTICAL,       /* top to bottom */
@@ -86,6 +90,10 @@ struct lf_render_implementation_t {
                               const char *text, void *font, uint32_t color);
   void (*render_rect)(void *ext_state, float x, float y, float width,
                       float height, uint32_t color);
+  /* optional. clips subsequent text draws in screen coordinates. copy the
+   * rectangle during the call. NULL clears the clip.
+   */
+  void (*set_text_clip)(void *ext_state, const struct lf_rect_t *clip);
 };
 
 struct lf_style_t {
@@ -220,7 +228,8 @@ void lf_text(struct lf_state_t *state, const char *text);
 /* begins a div. fit-parent divs use the space left by earlier siblings along
  * the parent's stacking axis and fill the other axis, accounting for margins.
  * note that parent relative sizes fall back to content sizing on an axis whose
- * parent has no definite size.
+ * parent has no definite size. children are clipped to the div's bounds,
+ * including padding.
  */
 void lf_div(struct lf_state_t *state);
 /* resolves the div's final size and advances the parent layout. */
@@ -355,12 +364,13 @@ struct lf_layout_t {
   float                width, height;
   struct lf_size_t     box_size; /* negative axes size to content */
   struct lf_style_t    style;
-  size_t               background_index;
+  size_t               command_index;
 };
 
 enum lf_draw_command_type_t {
-  LF_DRAW_COMMAND_TEXT = 0,
-  LF_DRAW_COMMAND_RECT = 1,
+  LF_DRAW_COMMAND_TEXT,
+  LF_DRAW_COMMAND_RECT,
+  LF_DRAW_COMMAND_CONTAINER,
 };
 
 struct lf_draw_command_t {
@@ -373,9 +383,15 @@ struct lf_draw_command_t {
       void       *font;
     } text;
     struct {
-      float width, height;
+      float  width, height;
+      size_t end_index; /* exclusive end of a container's commands */
     } rect;
   } data;
+};
+
+struct lf_clip_scope_t {
+  struct lf_rect_t rect;
+  size_t           end_index;
 };
 
 struct lf_state_t {
@@ -810,14 +826,18 @@ static struct lf_draw_command_t _lf_rect_command(struct lf_position_t position,
 static void _lf_layout_open(struct lf_state_t       *state,
                             struct lf_position_t     position,
                             const struct lf_style_t *style) {
-  size_t background_index = SIZE_MAX;
-  if (_lf_has_background(state, style->color)) {
-    /* reserve the command before the children so the background draws first */
+  size_t command_index = SIZE_MAX;
+  if (!state->layout_depth ||
+      state->layouts[state->layout_depth - 1].command_index != SIZE_MAX) {
     size_t                    index = state->draw_cmds_num;
-    struct lf_draw_command_t *background = _lf_draw_commands_alloc(state, 1);
-    if (background) {
-      *background = _lf_rect_command(position, 0, 0, style->color);
-      background_index = index;
+    struct lf_draw_command_t *command = _lf_draw_commands_alloc(state, 1);
+    if (command) {
+      *command = (struct lf_draw_command_t){
+          .type = LF_DRAW_COMMAND_CONTAINER,
+          .position = position,
+          .color = style->color,
+      };
+      command_index = index;
     }
   }
 
@@ -826,7 +846,7 @@ static void _lf_layout_open(struct lf_state_t       *state,
                         position.y + style->padding_top},
       .box_size = _lf_layout_box_size(state, style),
       .style = *style,
-      .background_index = background_index,
+      .command_index = command_index,
   };
 }
 
@@ -841,37 +861,110 @@ static void _lf_layout_close(struct lf_state_t  *state,
       layout->box_size.height >= 0
           ? layout->box_size.height
           : style->padding_top + layout->height + style->padding_bottom;
-  if (layout->background_index != SIZE_MAX) {
-    struct lf_draw_command_t *background =
-        &state->draw_cmds[layout->background_index];
-    background->data.rect.width = layout->width;
-    background->data.rect.height = layout->height;
+  if (layout->command_index != SIZE_MAX) {
+    struct lf_draw_command_t *command =
+        &state->draw_cmds[layout->command_index];
+    if (state->draw_cmds_num == layout->command_index + 1 &&
+        !_lf_has_background(state, command->color)) {
+      state->draw_cmds_num--;
+      return;
+    }
+
+    command->data.rect.width = layout->width;
+    command->data.rect.height = layout->height;
+    command->data.rect.end_index = state->draw_cmds_num;
   }
 }
 
-static void _lf_draw_dispatch(struct lf_state_t              *state,
-                              const struct lf_draw_command_t *command) {
+static bool _lf_clip_rect(struct lf_rect_t       *rect,
+                          const struct lf_rect_t *clip) {
+  if (!(rect->width > 0 && rect->height > 0))
+    return false;
+
+  if (clip) {
+    float right = rect->x + rect->width;
+    float bottom = rect->y + rect->height;
+    float clip_right = clip->x + clip->width;
+    float clip_bottom = clip->y + clip->height;
+    if (rect->x < clip->x || rect->y < clip->y || right > clip_right ||
+        bottom > clip_bottom) {
+      rect->x = rect->x < clip->x ? clip->x : rect->x;
+      rect->y = rect->y < clip->y ? clip->y : rect->y;
+      rect->width = (right > clip_right ? clip_right : right) - rect->x;
+      rect->height = (bottom > clip_bottom ? clip_bottom : bottom) - rect->y;
+    }
+  }
+
+  return rect->width > 0 && rect->height > 0;
+}
+
+static void _lf_draw_dispatch(struct lf_state_t *state) {
   const struct lf_render_implementation_t *render = &state->render_impl;
   void                                    *context = state->render_state;
-  float x = command->position.x, y = command->position.y;
-  switch (command->type) {
-  case LF_DRAW_COMMAND_TEXT:
-    if (render->render_text_colored) {
-      render->render_text_colored(context, x, y, command->data.text.value,
-                                  command->data.text.font, command->color);
-    } else {
-      render->render_text(context, x, y, command->data.text.value,
-                          command->data.text.font);
+  struct lf_clip_scope_t
+         scopes[sizeof(state->layouts) / sizeof(*state->layouts)];
+  size_t depth = 0;
+  bool   text_clip_dirty = true, text_clip_set = false;
+  const struct lf_rect_t  canvas = {0, 0, (float)state->canvas_width,
+                                    (float)state->canvas_height};
+  const struct lf_rect_t *canvas_clip = state->canvas_sized ? &canvas : NULL;
+  /* legacy text may have no extent to resolve a root without a canvas */
+  bool unbounded_root = !canvas_clip && !render->measure_text &&
+                        state->layouts[0].box_size.width < 0 &&
+                        state->layouts[0].box_size.height < 0;
+
+  for (size_t i = 0; i < state->draw_cmds_num; i++) {
+    while (depth && scopes[depth - 1].end_index == i) {
+      depth--;
+      text_clip_dirty = true;
     }
 
-    break;
-  case LF_DRAW_COMMAND_RECT:
-    if (command->data.rect.width > 0 && command->data.rect.height > 0)
-      render->render_rect(context, x, y, command->data.rect.width,
-                          command->data.rect.height, command->color);
+    const struct lf_rect_t *clip =
+        depth ? &scopes[depth - 1].rect : canvas_clip;
+    const struct lf_draw_command_t *command = &state->draw_cmds[i];
+    float x = command->position.x, y = command->position.y;
+    if (command->type == LF_DRAW_COMMAND_TEXT) {
+      if (render->set_text_clip && text_clip_dirty) {
+        render->set_text_clip(context, clip);
+        text_clip_dirty = false;
+        text_clip_set = clip != NULL;
+      }
 
-    break;
+      if (render->render_text_colored) {
+        render->render_text_colored(context, x, y, command->data.text.value,
+                                    command->data.text.font, command->color);
+      } else {
+        render->render_text(context, x, y, command->data.text.value,
+                            command->data.text.font);
+      }
+
+      continue;
+    }
+
+    struct lf_rect_t rect = {x, y, command->data.rect.width,
+                             command->data.rect.height};
+    bool             visible = _lf_clip_rect(&rect, clip);
+    if (visible && _lf_has_background(state, command->color)) {
+      render->render_rect(context, rect.x, rect.y, rect.width, rect.height,
+                          command->color);
+    }
+
+    if (command->type == LF_DRAW_COMMAND_CONTAINER && (i || !unbounded_root)) {
+      size_t end_index = command->data.rect.end_index;
+      if (!visible) {
+        i = end_index - 1;
+        continue;
+      }
+
+      if (end_index > i + 1) {
+        scopes[depth++] = (struct lf_clip_scope_t){rect, end_index};
+        text_clip_dirty = true;
+      }
+    }
   }
+
+  if (text_clip_set)
+    render->set_text_clip(context, NULL);
 }
 
 /* =============================================== */
@@ -921,6 +1014,20 @@ static void _lf_runara_measure_text(void *ext_state, const char *text,
 
   LF_ERROR(&state->log, "RUNARA", "cannot measure text: %s",
            rn_result_to_str(result));
+}
+
+static void _lf_runara_set_text_clip(void                   *ext_state,
+                                     const struct lf_rect_t *clip) {
+  struct lf_state_t *state = ext_state;
+  struct rn_rect_t   rect;
+  if (clip)
+    rect = (struct rn_rect_t){clip->x, clip->y, clip->width, clip->height};
+
+  rn_result_t result =
+      rn_text_set_clip(state->runara_text, clip ? &rect : NULL);
+  if (result != RN_OK)
+    LF_ERROR(&state->log, "RUNARA", "cannot set text clip: %s",
+             rn_result_to_str(result));
 }
 
 static void _lf_runara_render_text(void *ext_state, float x, float y,
@@ -1070,6 +1177,7 @@ static bool _lf_runara_init(struct lf_state_t              *state,
       .resize_canvas = _lf_runara_resize_canvas,
       .render_text_colored = _lf_runara_render_text,
       .render_rect = _lf_runara_render_rect,
+      .set_text_clip = _lf_runara_set_text_clip,
   };
   state->render_state = state;
   return true;
@@ -1249,6 +1357,8 @@ void lf_text(struct lf_state_t *state, const char *text) {
   width = width + style.padding_left + style.padding_right;
   height = height + style.padding_top + style.padding_bottom;
   _lf_layout_allocate(layout, width, height, &style);
+  if (layout->command_index == SIZE_MAX)
+    return;
 
   bool has_background = _lf_has_background(state, style.color);
   struct lf_draw_command_t *command =
@@ -1321,10 +1431,7 @@ void lf_end(struct lf_state_t *state) {
   }
 
   _lf_layout_close(state, &state->layouts[0]);
-  for (size_t i = 0; i < state->draw_cmds_num; i++) {
-    _lf_draw_dispatch(state, &state->draw_cmds[i]);
-  }
-
+  _lf_draw_dispatch(state);
   state->render_impl.end_render(state->render_state);
   state->next_style = _lf_default_style;
 }
@@ -1349,3 +1456,4 @@ void lf_end(struct lf_state_t *state) {
 
 #endif
 #endif
+
