@@ -33,6 +33,7 @@
 
 #include <assert.h>
 #include <stdbool.h>
+#include <stddef.h>
 #include <stdint.h>
 
 struct lf_state_t;
@@ -88,20 +89,6 @@ enum lf_sizing_t {
   LF_SIZING_FIT_CONTENT, /* children and padding */
 };
 
-struct lf_input_implementation_t {
-  void (*get_cursor_pos)(void *user_data, float *o_x, float *o_y);
-  /* the mouse button edges for the current frame. together they represent a
-   * press followed by its release.
-   */
-  bool (*button_went_down)(void *user_data, uint8_t button);
-  bool (*button_released)(void *user_data, uint8_t button);
-  /* optional. the cursor position at an edge reported by the callbacks above.
-   * without it, single edges use get_cursor_pos and batched edges are ignored.
-   */
-  void (*get_button_event_pos)(void *user_data, uint8_t button, bool pressed,
-                               float *o_x, float *o_y);
-};
-
 struct lf_render_implementation_t {
   void (*begin_render)(void *ext_state);
   /* used by renderers that do not provide render_text_colored. */
@@ -152,6 +139,56 @@ struct lf_style_t {
   float fixed_size, fixed_size_percent;
 };
 
+struct lf_interaction_t {
+  bool clicked; /* the press and release both hit the element */
+  bool held;    /* the element owns the current press, even outside its bounds */
+  bool hovered; /* the current cursor is over the element */
+};
+
+struct lf_element_id_t {
+  lf_id_t key;
+  size_t ordinal; /* zero for explicit ids */
+};
+
+enum lf_event_type_t {
+  LF_EVENT_HOVER,
+  LF_EVENT_HOLD,
+  LF_EVENT_CLICK,
+};
+
+struct lf_element_properties_t {
+  struct lf_style_t style;
+  const char *text;
+  void *font;
+};
+
+struct lf_element_event_t {
+  struct lf_state_t *state;
+  struct lf_element_id_t id;
+  enum lf_event_type_t type;
+  struct lf_interaction_t interaction;
+  struct lf_rect_t bounds; /* base bounds used for hit testing */
+  /* changes to these properties affect only this pass. text remains valid
+   * through lf_end, just like other submitted text.
+   */
+  struct lf_element_properties_t properties;
+};
+
+typedef void (*lf_event_callback_t)(void *user_data,
+                                    struct lf_element_event_t *event);
+
+struct lf_button_options_t {
+  lf_id_t id; /* zero uses the automatic id */
+  /* callbacks run after hit testing and before final layout, in hover, hold,
+   * click order. hover and hold run on each matching pass, and click runs on
+   * the activating release. null hover and hold callbacks use built-in shading.
+   */
+  lf_event_callback_t on_click;
+  lf_event_callback_t on_hover;
+  lf_event_callback_t on_hold;
+  void *user_data;
+};
+
 struct lf_init_options_t {
   bool logfile;
   bool log_verbose;
@@ -161,12 +198,7 @@ struct lf_init_options_t {
    * measurement runs during layout, outside begin_render and end_render.
    */
   struct lf_render_implementation_t render_impl;
-  /* optional input implementation. specify this if you intend to write
-   * interactive UIs */
-  struct lf_input_implementation_t *input_impl;
-  void                             *input_user_data;
-
-  void                             *render_state;
+  void *render_state;
 
 #if LEIF_RUNARA_ENABLED
   /* leif owns the runara renderer and text state created from these options. */
@@ -196,6 +228,22 @@ void lf_resize_canvas(struct lf_state_t *state, uint32_t width,
                       uint32_t height);
 /* marks the last frame for repaint, for example after a window expose. */
 void lf_invalidate_frame(struct lf_state_t *state);
+/* reports a cursor position in ui coordinates. a non-finite position means
+ * the cursor is unavailable, for example after the cursor leaves the window.
+ */
+void lf_cursor_pos_event(struct lf_state_t *state, float x, float y);
+/* reports a mouse button edge. it uses the most recently reported cursor
+ * position, and the next pass processes the latest left press and its release.
+ */
+void lf_mouse_button_event(struct lf_state_t *state, uint8_t button, bool pressed);
+/* discards pending mouse edges and clears the captured press, for example
+ * when the host suspends ui passes while minimized.
+ */
+void lf_cancel_mouse_input(struct lf_state_t *state);
+/* consumes a pending request for a follow-up pass, for example to clear a
+ * click callback's presentation in a blocking loop. a new pass clears it.
+ */
+bool lf_take_update_request(struct lf_state_t *state);
 /* loads a font face at the given pixel size. index zero is the default face.
  * runara font handles belong to the state and stay valid until teardown.
  */
@@ -207,16 +255,21 @@ void lf_use_font(struct lf_state_t *state, void *font);
 struct lf_style_t *lf_next_style(struct lf_state_t *state);
 void lf_set_next_style(struct lf_state_t *state, struct lf_style_t style);
 
-/* adds a button and returns true when a left press and its release both hit
- * it. buttons require an input implementation. the default identity combines
- * the label with its position in the sequence of automatic ids.
+/* adds a button with default hover and hold shading and returns true on click.
+ * the automatic identity combines the label with its position in the sequence
+ * of automatic ids.
  */
 bool lf_button(struct lf_state_t *state, const char *label);
-/* adds a button with an explicit id and returns true when a left press and its
- * release both hit it. buttons require an input implementation. when an id of zero 
- * is specified, an automatic id is choosen (like in lf_button())
+/* adds a button with an explicit id unique within the pass. zero uses an
+ * automatic id. returns true on click.
  */
 bool lf_button_id(struct lf_state_t *state, lf_id_t id, const char *label);
+/* adds a button and returns its current interaction. options may be null.
+ * the base colors come from the pending style, with white as the default
+ * background. the default shade follows hover and hold on the current pass.
+ */
+struct lf_interaction_t lf_button_ex(struct lf_state_t *state, const char *label,
+                                     const struct lf_button_options_t *options);
 
 static inline float _lf_style_margin(struct lf_style_t *style, float value) {
   style->margin_left = style->margin_right = value;
@@ -433,6 +486,16 @@ struct lf_size_t {
   float width, height;
 };
 
+struct lf_text_metrics_t {
+  struct lf_size_t size;
+  bool valid;
+};
+
+struct lf_element_box_t {
+  struct lf_rect_t rect;
+  float wrap_width;
+};
+
 struct lf_layout_t {
   struct lf_position_t screen_origin;
   float                width, height;
@@ -470,9 +533,9 @@ struct lf_clip_scope_t {
   size_t           end_index;
 };
 
-struct lf_element_id_t {
-  lf_id_t key;
-  size_t  ordinal; /* zero for explicit ids */
+struct lf_mouse_edges_t {
+  struct lf_position_t press_pos, release_pos;
+  bool pressed, released;
 };
 
 struct lf_state_t {
@@ -480,13 +543,12 @@ struct lf_state_t {
   struct lf_render_implementation_t render_impl;
   void                             *render_state;
 
-  struct lf_input_implementation_t *input_impl;
-  void                             *input_user_data;
-  struct lf_position_t              mouse_press_pos, mouse_release_pos;
+  struct lf_position_t              cursor_pos, frame_cursor_pos;
+  struct lf_mouse_edges_t           mouse_edges, pending_mouse_edges;
   struct lf_element_id_t            active_element;
   size_t                            next_element_ordinal;
-  bool                              mouse_pressed, mouse_released;
   bool                              active_element_seen;
+  bool                              update_requested;
 
   void                             *current_font;
   uint32_t                          canvas_width, canvas_height;
@@ -788,67 +850,79 @@ static lf_id_t _lf_element_key(const char *label) {
   return hash;
 }
 
-static void _lf_read_mouse_edges(struct lf_state_t *state) {
-  const struct lf_input_implementation_t *input = state->input_impl;
-  state->mouse_pressed = false;
-  state->mouse_released = false;
-  if (!input || !input->button_went_down || !input->button_released)
-    return;
-
-  void *user_data = state->input_user_data;
-  state->mouse_pressed = input->button_went_down(user_data, LF_MOUSE_BUTTON_LEFT);
-  state->mouse_released = input->button_released(user_data, LF_MOUSE_BUTTON_LEFT);
-  if (state->mouse_pressed)
-    state->active_element = (struct lf_element_id_t){0};
-
-  if (input->get_button_event_pos) {
-    if (state->mouse_pressed)
-      input->get_button_event_pos(user_data, LF_MOUSE_BUTTON_LEFT, true,
-                                  &state->mouse_press_pos.x,
-                                  &state->mouse_press_pos.y);
-
-    if (state->mouse_released)
-      input->get_button_event_pos(user_data, LF_MOUSE_BUTTON_LEFT, false,
-                                  &state->mouse_release_pos.x,
-                                  &state->mouse_release_pos.y);
-  } else if (state->mouse_pressed && state->mouse_released) {
-    state->mouse_pressed = false;
-  } else if (state->mouse_pressed || state->mouse_released) {
-    struct lf_position_t *pos = state->mouse_pressed ? &state->mouse_press_pos
-                                                    : &state->mouse_release_pos;
-    if (input->get_cursor_pos)
-      input->get_cursor_pos(user_data, &pos->x, &pos->y);
-  }
-}
-
 static bool _lf_point_intersects_rect(struct lf_position_t point,
                                      struct lf_rect_t rect) {
   return point.x >= rect.x && point.x < rect.x + rect.width &&
          point.y >= rect.y && point.y < rect.y + rect.height;
 }
 
-static bool _lf_element_clicked(struct lf_state_t *state, lf_id_t id,
-                                const char *label, struct lf_rect_t rect) {
-  size_t ordinal = id ? 0 : state->next_element_ordinal++;
-  bool hit_press = state->mouse_pressed &&
-                   _lf_point_intersects_rect(state->mouse_press_pos, rect);
-  if (hit_press) {
-    state->active_element = (struct lf_element_id_t){
-        .key = id ? id : _lf_element_key(label),
-        .ordinal = ordinal,
-    };
-    state->mouse_pressed = false;
-  } else if (state->active_element.ordinal != ordinal ||
-             state->active_element.key != (id ? id : _lf_element_key(label))) {
+static bool _lf_hit_test(const struct lf_state_t *state,
+                         struct lf_position_t point, struct lf_rect_t rect) {
+  if (!_lf_point_intersects_rect(point, rect))
     return false;
+
+  if (state->canvas_sized &&
+      (point.x < 0 || point.y < 0 || point.x >= (float)state->canvas_width ||
+       point.y >= (float)state->canvas_height))
+    return false;
+
+  for (size_t i = 0; i <= state->layout_depth; i++) {
+    const struct lf_layout_t *layout = &state->layouts[i];
+    float x = layout->screen_origin.x - layout->style.padding_left;
+    float y = layout->screen_origin.y - layout->style.padding_top;
+    if ((layout->box_size.width >= 0 &&
+         (point.x < x || point.x >= x + layout->box_size.width)) ||
+        (layout->box_size.height >= 0 &&
+         (point.y < y || point.y >= y + layout->box_size.height)))
+      return false;
+  }
+
+  return true;
+}
+
+static struct lf_interaction_t _lf_element_interact(struct lf_state_t *state,
+                                                    struct lf_element_id_t *id,
+                                                    const char *label,
+                                                    struct lf_rect_t rect) {
+  struct lf_interaction_t interaction = {
+      .hovered = _lf_hit_test(state, state->frame_cursor_pos, rect),
+  };
+  bool hit_press = state->mouse_edges.pressed &&
+                   _lf_hit_test(state, state->mouse_edges.press_pos, rect);
+  if (!hit_press && state->active_element.ordinal != id->ordinal)
+    return interaction;
+
+  if (id->ordinal && !id->key)
+    id->key = _lf_element_key(label);
+
+  if (hit_press) {
+    state->active_element = *id;
+    state->mouse_edges.pressed = false;
+  } else if (state->active_element.key != id->key) {
+    return interaction;
   }
 
   state->active_element_seen = true;
-  if (!state->mouse_released)
-    return false;
+  interaction.held = !state->mouse_edges.released;
+  if (state->mouse_edges.released) {
+    state->active_element = (struct lf_element_id_t){0};
+    interaction.clicked = _lf_hit_test(state, state->mouse_edges.release_pos, rect);
+  }
 
-  state->active_element = (struct lf_element_id_t){0};
-  return _lf_point_intersects_rect(state->mouse_release_pos, rect);
+  return interaction;
+}
+
+static uint32_t _lf_button_shade(uint32_t color, bool held) {
+  uint32_t r = color >> 24;
+  uint32_t g = (color >> 16) & 0xff;
+  uint32_t b = (color >> 8) & 0xff;
+  uint32_t amount = held ? 3 : 1;
+  uint32_t target = 3 * r + 6 * g + b < 1280 ? 255 * amount : 0;
+  uint32_t base = 16 - amount;
+  r = (r * base + target) >> 4;
+  g = (g * base + target) >> 4;
+  b = (b * base + target) >> 4;
+  return (r << 24) | (g << 16) | (b << 8) | (color & 0xff);
 }
 
 static struct lf_layout_t *_lf_layout_current(struct lf_state_t *state) {
@@ -912,14 +986,14 @@ static float _lf_layout_remaining_width(const struct lf_layout_t *layout,
 }
 
 static float _lf_layout_wrap_width(const struct lf_state_t *state,
+                                   const struct lf_layout_t *parent,
                                    const struct lf_style_t *style,
                                    float                    width) {
   if (width < 0) {
     /* fit-content layouts inherit a limit from the available horizontal space
      */
-    if (state->layout_depth) {
-      width = _lf_layout_remaining_width(
-          &state->layouts[state->layout_depth - 1], style);
+    if (parent) {
+      width = _lf_layout_remaining_width(parent, style);
     } else if (state->canvas_sized) {
       width = _lf_fit_axis((float)state->canvas_width, 0,
                            style->margin_left + style->margin_right, 0);
@@ -930,8 +1004,9 @@ static float _lf_layout_wrap_width(const struct lf_state_t *state,
 }
 
 static struct lf_size_t _lf_layout_box_size(const struct lf_state_t *state,
+                                            const struct lf_layout_t *parent,
                                             const struct lf_style_t *style) {
-  if (!state->layout_depth && state->canvas_sized &&
+  if (!parent && state->canvas_sized &&
       (!state->canvas_width || !state->canvas_height))
     return (struct lf_size_t){0};
 
@@ -946,8 +1021,7 @@ static struct lf_size_t _lf_layout_box_size(const struct lf_state_t *state,
 
   struct lf_size_t available = {-1, -1};
   struct lf_size_t used = {0};
-  if (state->layout_depth) {
-    const struct lf_layout_t *parent = &state->layouts[state->layout_depth - 1];
+  if (parent) {
     available = parent->box_size;
     if (available.width >= 0) {
       float width = available.width - parent->style.padding_left -
@@ -977,6 +1051,76 @@ static struct lf_size_t _lf_layout_box_size(const struct lf_state_t *state,
           _lf_fit_axis(available.height, used.height,
                        style->margin_top + style->margin_bottom, fraction),
   };
+}
+
+static float _lf_text_wrap_width(const struct lf_state_t *state,
+                                 float available) {
+  const struct lf_render_implementation_t *render = &state->render_impl;
+  return render->measure_text_wrapped && render->render_text_wrapped &&
+                 available > 0 && isfinite(available)
+             ? available
+             : 0;
+}
+
+static struct lf_text_metrics_t _lf_measure_text(const struct lf_state_t *state,
+                                                const char *text, void *font,
+                                                float wrap_width) {
+  struct lf_text_metrics_t metrics = {0};
+  if (!text || !*text)
+    return metrics;
+
+  if (!font) {
+    LF_ERROR(&state->log, "UI",
+             "trying to render text without a currently selected font");
+    return metrics;
+  }
+
+  const struct lf_render_implementation_t *render = &state->render_impl;
+  if (wrap_width > 0) {
+    render->measure_text_wrapped(state->render_state, text, font, wrap_width,
+                                 &metrics.size.width, &metrics.size.height);
+  } else if (render->measure_text) {
+    render->measure_text(state->render_state, text, font, &metrics.size.width,
+                         &metrics.size.height);
+  }
+
+  float width = metrics.size.width, height = metrics.size.height;
+  if ((wrap_width > 0 || render->measure_text) &&
+      (!isfinite(width) || !isfinite(height) || width < 0 || height <= 0))
+    return metrics;
+
+  if (wrap_width > 0 && width > wrap_width)
+    metrics.size.width = wrap_width;
+
+  metrics.valid = true;
+  return metrics;
+}
+
+static struct lf_element_box_t
+_lf_element_box(const struct lf_state_t *state, const struct lf_style_t *style) {
+  const struct lf_layout_t *parent = _lf_layout_current_const(state);
+  struct lf_position_t position = _lf_layout_place(parent, style);
+  struct lf_size_t size = _lf_layout_box_size(state, parent, style);
+  return (struct lf_element_box_t){
+      .rect = {parent->screen_origin.x + position.x,
+               parent->screen_origin.y + position.y, size.width, size.height},
+      .wrap_width = _lf_text_wrap_width(
+          state, _lf_layout_wrap_width(state, parent, style, size.width)),
+  };
+}
+
+static struct lf_rect_t _lf_element_bounds(struct lf_rect_t rect,
+                                           const struct lf_style_t *style,
+                                           struct lf_text_metrics_t text) {
+  if (rect.width < 0)
+    rect.width = style->padding_left + (text.valid ? text.size.width : 0) +
+                 style->padding_right;
+
+  if (rect.height < 0)
+    rect.height = style->padding_top + (text.valid ? text.size.height : 0) +
+                  style->padding_bottom;
+
+  return rect;
 }
 
 static struct lf_draw_command_t *
@@ -1028,12 +1172,54 @@ static struct lf_draw_command_t _lf_rect_command(struct lf_position_t position,
   };
 }
 
+static struct lf_draw_command_t
+_lf_text_command(struct lf_position_t position, const char *text, void *font,
+                 float wrap_width, uint32_t color) {
+  return (struct lf_draw_command_t){
+      .type = LF_DRAW_COMMAND_TEXT,
+      .position = position,
+      .color = color,
+      .data.text = {.value = text, .font = font, .wrap_width = wrap_width},
+  };
+}
+
+static void _lf_queue_element(struct lf_state_t *state,
+                              const struct lf_element_properties_t *properties,
+                              struct lf_rect_t bounds, float wrap_width,
+                              bool has_text) {
+  const struct lf_style_t *style = &properties->style;
+  struct lf_layout_t *parent = _lf_layout_current(state);
+  _lf_layout_allocate(parent, bounds.width, bounds.height, style);
+  if (parent->command_index == SIZE_MAX ||
+      (!has_text && !_lf_has_background(state, style->color)))
+    return;
+
+  struct lf_draw_command_t *commands =
+      _lf_draw_commands_alloc(state, has_text ? 2 : 1);
+  if (!commands)
+    return;
+
+  commands[0] = (struct lf_draw_command_t){
+      .type = LF_DRAW_COMMAND_CONTAINER,
+      .position = {bounds.x, bounds.y},
+      .color = style->color,
+      .data.rect = {bounds.width, bounds.height, state->draw_cmds_num},
+  };
+  if (has_text) {
+    struct lf_position_t position = {bounds.x + style->padding_left,
+                                     bounds.y + style->padding_top};
+    commands[1] = _lf_text_command(position, properties->text, properties->font,
+                                   wrap_width, style->text_color);
+  }
+}
+
 static void _lf_layout_open(struct lf_state_t       *state,
                             struct lf_position_t     position,
                             const struct lf_style_t *style) {
+  const struct lf_layout_t *parent =
+      state->layout_depth ? &state->layouts[state->layout_depth - 1] : NULL;
   size_t command_index = SIZE_MAX;
-  if (!state->layout_depth ||
-      state->layouts[state->layout_depth - 1].command_index != SIZE_MAX) {
+  if (!parent || parent->command_index != SIZE_MAX) {
     size_t                    index = state->draw_cmds_num;
     struct lf_draw_command_t *command = _lf_draw_commands_alloc(state, 1);
     if (command) {
@@ -1046,11 +1232,11 @@ static void _lf_layout_open(struct lf_state_t       *state,
     }
   }
 
-  struct lf_size_t box_size = _lf_layout_box_size(state, style);
+  struct lf_size_t box_size = _lf_layout_box_size(state, parent, style);
   *_lf_layout_current(state) = (struct lf_layout_t){
       .screen_origin = {position.x + style->padding_left,
                         position.y + style->padding_top},
-      .wrap_width = _lf_layout_wrap_width(state, style, box_size.width),
+      .wrap_width = _lf_layout_wrap_width(state, parent, style, box_size.width),
       .box_size = box_size,
       .style = *style,
       .command_index = command_index,
@@ -1525,6 +1711,7 @@ struct lf_state_t *lf_state_init(struct lf_init_options_t *opts) {
 
   state->log = log;
   state->next_style = _lf_default_style;
+  state->cursor_pos = (struct lf_position_t){NAN, NAN};
   LF_INFO(&state->log, "STATE", "allocated Leif state");
 
 #if LEIF_RUNARA_ENABLED
@@ -1548,8 +1735,6 @@ struct lf_state_t *lf_state_init(struct lf_init_options_t *opts) {
   state->render_state = opts->render_state;
 #endif
 
-  state->input_impl = opts->input_impl;
-  state->input_user_data = opts->input_user_data;
   state->present = opts->present;
   state->present_user_data = opts->present_user_data;
 
@@ -1619,6 +1804,41 @@ void lf_invalidate_frame(struct lf_state_t *state) {
   state->frame_valid = false;
 }
 
+void lf_cursor_pos_event(struct lf_state_t *state, float x, float y) {
+  assert(state);
+  state->cursor_pos = (struct lf_position_t){x, y};
+}
+
+void lf_mouse_button_event(struct lf_state_t *state, uint8_t button, bool pressed) {
+  assert(state);
+  if (button != LF_MOUSE_BUTTON_LEFT)
+    return;
+
+  struct lf_mouse_edges_t *edges = &state->pending_mouse_edges;
+  if (pressed) {
+    edges->press_pos = state->cursor_pos;
+    edges->pressed = true;
+    edges->released = false;
+  } else {
+    edges->release_pos = state->cursor_pos;
+    edges->released = true;
+  }
+}
+
+void lf_cancel_mouse_input(struct lf_state_t *state) {
+  assert(state);
+  state->pending_mouse_edges = (struct lf_mouse_edges_t){0};
+  state->mouse_edges = (struct lf_mouse_edges_t){0};
+  state->active_element = (struct lf_element_id_t){0};
+}
+
+bool lf_take_update_request(struct lf_state_t *state) {
+  assert(state);
+  bool requested = state->update_requested;
+  state->update_requested = false;
+  return requested;
+}
+
 void *lf_font_load(struct lf_state_t *state, const char *path, uint32_t size_px,
                    uint32_t face_index) {
   assert(state);
@@ -1654,22 +1874,99 @@ void lf_set_next_style(struct lf_state_t *state, struct lf_style_t style) {
 }
 
 bool lf_button(struct lf_state_t *state, const char *label) {
-  return lf_button_id(state, 0, label);
+  return lf_button_ex(state, label, NULL).clicked;
 }
 
 bool lf_button_id(struct lf_state_t *state, lf_id_t id, const char *label) {
-  assert(state && state->input_impl && state->input_impl->button_went_down &&
-         state->input_impl->button_released &&
-         (state->input_impl->get_button_event_pos ||
-          state->input_impl->get_cursor_pos));
+  struct lf_button_options_t options = {.id = id};
+  return lf_button_ex(state, label, &options).clicked;
+}
 
-  LF_STYLE(state, sizing, LF_SIZING_FIT_CONTENT);
-  LF_STYLE(state, direction, LF_LAYOUT_HORIZONTAL);
-  LF_STYLE(state, color, LF_WHITE);
-  LF_STYLE(state, text_color, LF_BLACK);
-  lf_div(state);
-  lf_text(state, label);
-  return _lf_element_clicked(state, id, label, lf_div_end(state));
+struct lf_interaction_t lf_button_ex(struct lf_state_t *state, const char *label,
+                                     const struct lf_button_options_t *options) {
+  assert(state);
+
+  struct lf_style_t style = _lf_take_next_style(state);
+  struct lf_element_id_t id = {.key = options ? options->id : 0};
+  if (!id.key)
+    id.ordinal = state->next_element_ordinal++;
+
+  if (state->skipped_divs)
+    return (struct lf_interaction_t){0};
+
+  if (state->layout_depth + 1 == sizeof(state->layouts) / sizeof(*state->layouts)) {
+    LF_ERROR(&state->log, "LAYOUT", "maximum div nesting depth exceeded");
+    return (struct lf_interaction_t){0};
+  }
+
+  style.sizing = LF_SIZING_FIT_CONTENT;
+  style.direction = LF_LAYOUT_HORIZONTAL;
+  if (!style.color)
+    style.color = LF_WHITE;
+
+  void *font = state->current_font;
+  struct lf_element_box_t box = _lf_element_box(state, &style);
+  struct lf_text_metrics_t text = _lf_measure_text(state, label, font,
+                                                   box.wrap_width);
+  struct lf_rect_t bounds = _lf_element_bounds(box.rect, &style, text);
+  struct lf_interaction_t interaction = _lf_element_interact(state, &id, label,
+                                                             bounds);
+  lf_event_callback_t on_click =
+      options && interaction.clicked ? options->on_click : NULL;
+  lf_event_callback_t on_hover =
+      options && interaction.hovered ? options->on_hover : NULL;
+  lf_event_callback_t on_hold =
+      options && interaction.held ? options->on_hold : NULL;
+  void *user_data = options ? options->user_data : NULL;
+  bool has_callback = on_click || on_hover || on_hold;
+  if (has_callback && id.ordinal && !id.key)
+    id.key = _lf_element_key(label);
+
+  struct lf_element_event_t event = {
+      .state = state,
+      .id = id,
+      .interaction = interaction,
+      .bounds = bounds,
+      .properties = {.style = style, .text = label, .font = font},
+  };
+  uint32_t *color = &event.properties.style.color;
+  if (interaction.hovered) {
+    if (on_hover) {
+      event.type = LF_EVENT_HOVER;
+      on_hover(user_data, &event);
+    } else if ((!interaction.held || on_hold) && _lf_has_background(state, *color)) {
+      *color = _lf_button_shade(*color, false);
+    }
+  }
+
+  if (interaction.held) {
+    if (on_hold) {
+      event.type = LF_EVENT_HOLD;
+      on_hold(user_data, &event);
+    } else if (interaction.hovered && _lf_has_background(state, *color)) {
+      *color = _lf_button_shade(*color, true);
+    }
+  }
+
+  if (on_click) {
+    event.type = LF_EVENT_CLICK;
+    on_click(user_data, &event);
+    state->update_requested = true;
+  }
+
+  if (has_callback) {
+    float wrap_width = box.wrap_width;
+    box = _lf_element_box(state, &event.properties.style);
+    if (event.properties.text != label || event.properties.font != font ||
+        box.wrap_width != wrap_width)
+      text = _lf_measure_text(state, event.properties.text, event.properties.font,
+                              box.wrap_width);
+
+    bounds = _lf_element_bounds(box.rect, &event.properties.style, text);
+  }
+
+  _lf_queue_element(state, &event.properties, bounds, box.wrap_width, text.valid);
+  return interaction;
 }
 
 void lf_begin(struct lf_state_t *state) {
@@ -1681,7 +1978,13 @@ void lf_begin(struct lf_state_t *state) {
   state->draw_cmds_failed = false;
   state->next_element_ordinal = 1;
   state->active_element_seen = false;
-  _lf_read_mouse_edges(state);
+  state->update_requested = false;
+  state->mouse_edges = state->pending_mouse_edges;
+  state->pending_mouse_edges.pressed = false;
+  state->pending_mouse_edges.released = false;
+  state->frame_cursor_pos = state->cursor_pos;
+  if (state->mouse_edges.pressed)
+    state->active_element = (struct lf_element_id_t){0};
 
   struct lf_style_t style = _lf_take_next_style(state);
   _lf_layout_open(state,
@@ -1703,45 +2006,19 @@ void lf_text(struct lf_state_t *state, const char *text) {
   if (state->skipped_divs || !text || !*text)
     return;
 
-  if (!state->current_font) {
-    LF_ERROR(&state->log, "UI",
-             "trying to render text without a currently selected font");
+  struct lf_layout_t *layout = _lf_layout_current(state);
+  float available = _lf_layout_remaining_width(layout, &style);
+  float wrap_width = _lf_text_wrap_width(
+      state, _lf_fit_axis(available, 0, style.padding_left + style.padding_right, 0));
+  struct lf_text_metrics_t metrics = _lf_measure_text(state, text, state->current_font,
+                                                      wrap_width);
+  if (!metrics.valid)
     return;
-  }
-
-  const struct lf_render_implementation_t *render = &state->render_impl;
-  struct lf_layout_t                      *layout = _lf_layout_current(state);
-  float                                    wrap_width = 0;
-  if (render->measure_text_wrapped && render->render_text_wrapped) {
-    float available = _lf_layout_remaining_width(layout, &style);
-    available =
-        _lf_fit_axis(available, 0, style.padding_left + style.padding_right, 0);
-    if (available > 0 && isfinite(available))
-      wrap_width = available;
-  }
-
-  float width = 0, height = 0;
-  if (wrap_width > 0 || render->measure_text) {
-    if (wrap_width > 0) {
-      render->measure_text_wrapped(state->render_state, text,
-                                   state->current_font, wrap_width, &width,
-                                   &height);
-    } else {
-      render->measure_text(state->render_state, text, state->current_font,
-                           &width, &height);
-    }
-
-    if (!isfinite(width) || !isfinite(height) || width < 0 || height <= 0)
-      return;
-  }
-
-  if (wrap_width > 0 && width > wrap_width)
-    width = wrap_width;
 
   struct lf_position_t position = _lf_layout_place(layout, &style);
   position = lf_to_screen(state, position.x, position.y);
-  width = width + style.padding_left + style.padding_right;
-  height = height + style.padding_top + style.padding_bottom;
+  float width = metrics.size.width + style.padding_left + style.padding_right;
+  float height = metrics.size.height + style.padding_top + style.padding_bottom;
   _lf_layout_allocate(layout, width, height, &style);
   if (layout->command_index == SIZE_MAX)
     return;
@@ -1757,15 +2034,10 @@ void lf_text(struct lf_state_t *state, const char *text) {
     command++;
   }
 
-  *command = (struct lf_draw_command_t){
-      .type = LF_DRAW_COMMAND_TEXT,
-      .position = {position.x + style.padding_left,
-                   position.y + style.padding_top},
-      .color = style.text_color,
-      .data.text = {.value = text,
-                    .font = state->current_font,
-                    .wrap_width = wrap_width},
-  };
+  position.x += style.padding_left;
+  position.y += style.padding_top;
+  *command = _lf_text_command(position, text, state->current_font, wrap_width,
+                              style.text_color);
 }
 
 void lf_div(struct lf_state_t *state) {
@@ -1821,7 +2093,7 @@ struct lf_rect_t lf_div_end(struct lf_state_t *state) {
 bool lf_end(struct lf_state_t *state) {
   assert(state);
 
-  if (state->mouse_released || !state->active_element_seen)
+  if (state->mouse_edges.released || !state->active_element_seen)
     state->active_element = (struct lf_element_id_t){0};
 
   if (state->layout_depth) {
