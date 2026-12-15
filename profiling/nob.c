@@ -3,18 +3,18 @@
 #include "nob.h"
 
 #include <ctype.h>
+#include <unistd.h>
 
-#define FAITH        "../.."
-#define RUNARA       FAITH "/vendor/runara"
-#define RENDERER     FAITH "/src/ui/renderer"
-#define SHADERS      FAITH "/src/ui/shaders"
-#define GENERATOR    FAITH "/tools/make_vk_shaders.py"
-#define BUILD        ".cache/release"
-#define RUNARA_BUILD BUILD "/runara"
+#define CACHE          ".cache"
+#define BUILD          CACHE "/release"
+#define RUNARA_REPO    "https://github.com/cococry/runara.git"
+#define RUNARA_VERSION "5.2.0"
+#define RUNARA         CACHE "/runara-" RUNARA_VERSION
+#define RUNARA_BUILD   BUILD "/runara-" RUNARA_VERSION
 
 static bool _link_flags(Nob_Cmd *cmd);
+static bool _checkout_runara(void);
 static bool _build_runara(void);
-static bool _build_shaders(const char *header);
 static bool _build_benchmark(void);
 
 static bool _link_flags(Nob_Cmd *cmd) {
@@ -47,6 +47,31 @@ static bool _link_flags(Nob_Cmd *cmd) {
   return ok;
 }
 
+static bool _checkout_runara(void) {
+  if (nob_file_exists(RUNARA "/meson.build") == 1)
+    return true;
+
+  /* publish the checkout only after git has finished, so a failed clone can
+   * be retried on the next build. */
+  char staging[] = RUNARA ".XXXXXX";
+  if (!mkdtemp(staging)) {
+    perror("Could not create a temporary Runara checkout");
+    return false;
+  }
+
+  Nob_Cmd cmd = {0};
+  nob_cmd_append(&cmd, "git", "clone", "--depth", "1", "--branch",
+                 RUNARA_VERSION, "--recurse-submodules", RUNARA_REPO, staging);
+  bool ok = nob_cmd_run(&cmd);
+  nob_cmd_free(cmd);
+  if (!ok) {
+    rmdir(staging);
+    return false;
+  }
+
+  return nob_rename(staging, RUNARA);
+}
+
 static bool _build_runara(void) {
   const char *ninja = RUNARA_BUILD "/build.ninja";
   int         configure = nob_needs_rebuild1(ninja, "nob.c");
@@ -71,33 +96,12 @@ static bool _build_runara(void) {
   return ok;
 }
 
-static bool _build_shaders(const char *header) {
-  const char *inputs[] = {
-      GENERATOR,
-      SHADERS "/rounded-gl.frag",
-      SHADERS "/rounded-vk.frag",
-      SHADERS "/rounded.glsl",
-      SHADERS "/sample_texture.glsl",
-  };
-  int rebuild = nob_needs_rebuild(header, inputs, NOB_ARRAY_LEN(inputs));
-  if (rebuild <= 0)
-    return rebuild == 0;
-
-  Nob_Cmd cmd = {0};
-  nob_cmd_append(&cmd, "python3", GENERATOR, "glslangValidator", header);
-  bool ok = nob_cmd_run(&cmd);
-  nob_cmd_free(cmd);
-  return ok;
-}
-
 static bool _build_benchmark(void) {
   const char *runara_lib = RUNARA_BUILD "/librunara.a";
-  const char *shaders = BUILD "/faith_ui_shaders.h";
-  if (!_build_runara() || !_build_shaders(shaders))
+  if (!_checkout_runara() || !_build_runara())
     return false;
 
-  const char *sources[] = {"benchmark.c", "messy.c", "gpu_timer.c",
-                           RENDERER ".c"};
+  const char *sources[] = {"benchmark.c", "messy.c", "gpu_timer.c"};
   const char *inputs[] = {
       "nob.c",
       "benchmark.c",
@@ -106,9 +110,6 @@ static bool _build_benchmark(void) {
       "gpu_timer.c",
       "gpu_timer.h",
       "../leif.h",
-      RENDERER ".c",
-      RENDERER ".h",
-      shaders,
       runara_lib,
       RUNARA "/include/runara/runara.h",
       RUNARA "/include/runara/vulkan.h",
@@ -124,7 +125,9 @@ static bool _build_benchmark(void) {
   Nob_Cmd     cmd = {0};
   nob_cmd_append(&cmd, cc ? cc : "cc", "-std=c11", "-O3", "-g", "-DNDEBUG",
                  "-Wall", "-Wextra", "-D_POSIX_C_SOURCE=200809L", "-I..");
-  nob_cmd_append(&cmd, "-I" RUNARA "/include", "-I" BUILD);
+  nob_cmd_append(&cmd, "-I" RUNARA "/include",
+                 "-DRUNARA_FONT_PATH=\"" RUNARA "/examples/"
+                 "IosevkaNerdFont-Regular.ttf\"");
 
   for (size_t i = 0; i < NOB_ARRAY_LEN(sources); i++)
     nob_cmd_append(&cmd, sources[i]);
@@ -142,10 +145,8 @@ static bool _build_benchmark(void) {
 }
 
 int main(void) {
-  if (nob_file_exists(RUNARA "/meson.build") != 1) {
-    nob_log(ERROR, "Build Faith UI first to populate %s", RUNARA);
+  if (!nob_mkdir_if_not_exists(CACHE) || !nob_mkdir_if_not_exists(BUILD))
     return 1;
-  }
 
-  return nob_mkdir_if_not_exists(BUILD) && _build_benchmark() ? 0 : 1;
+  return _build_benchmark() ? 0 : 1;
 }

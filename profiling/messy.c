@@ -32,9 +32,9 @@ static void _tiles(struct lf_state_t *leif, unsigned tick) {
       LF_STYLE(leif, corner_radius, burst ? 2 : 12);
       LF_STYLE(leif, direction, LF_LAYOUT_VERTICAL);
       LF_STYLE(leif, color,
-               burst      ? 0x594a72ff
-               : expanded ? 0x256674ff
-                          : 0x283241ff);
+               burst      ? 0x37332aff
+               : expanded ? 0x99883fff
+                          : 0x111111ff);
       LF_STYLE(leif, animated, live);
       LF_STYLE(leif, animation_id, 1 + row * 10 + col);
       lf_div(leif);
@@ -74,7 +74,7 @@ static void _activity(struct lf_state_t *leif, unsigned tick) {
     LF_STYLE(leif, padding_y, highlight ? 6 : 13);
     LF_STYLE(leif, corner_radius, highlight ? 18 : 8);
     LF_STYLE(leif, direction, LF_LAYOUT_VERTICAL);
-    LF_STYLE(leif, color, highlight ? 0x544782ff : 0x293755ff);
+    LF_STYLE(leif, color, highlight ? 0x99883fff : 0x8f6a5aff);
     LF_STYLE(leif, animated, true);
     LF_STYLE(leif, animation_id, 100 + i);
     lf_div(leif);

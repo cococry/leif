@@ -3,7 +3,6 @@
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
 
-#include "../../src/ui/renderer.h"
 #include "gpu_timer.h"
 #include "messy.h"
 #include "runara/opengl.h"
@@ -17,7 +16,43 @@
 #define LEIF_IMPLEMENTATION
 #include "leif.h"
 
-#define FONT_PATH "../../vendor/runara/examples/IosevkaNerdFont-Regular.ttf"
+/* the dedicated texture pipeline is used for rounded backgrounds. */
+#define ROUNDED_FRAGMENT(pixel)                                                \
+  "void main() {\n"                                                            \
+  "  vec2 pixel = " pixel ";\n"                                                \
+  "  float radius = v_uv.x;\n"                                                 \
+  "  vec2 half_size = v_rect.zw * 0.5;\n"                                      \
+  "  vec2 q = abs(pixel - v_rect.xy - half_size) - half_size + radius;\n"      \
+  "  float coverage;\n"                                                        \
+  "  if (min(q.x, q.y) <= 0.0) {\n"                                            \
+  "    coverage = clamp(radius + 0.5 - max(q.x, q.y), 0.0, 1.0);\n"            \
+  "  } else {\n"                                                               \
+  "    float d2 = dot(q, q);\n"                                                \
+  "    if (d2 >= v_uv.y + radius + 0.25) discard;\n"                           \
+  "    coverage = radius >= 0.5 && d2 <= v_uv.y - radius + 0.25\n"             \
+  "        ? 1.0 : clamp(radius + 0.5 - sqrt(d2), 0.0, 1.0);\n"                \
+  "  }\n"                                                                      \
+  "  out_color = vec4(v_color.rgb, v_color.a * coverage);\n"                   \
+  "}\n"
+
+static const char _rounded_gl[] =
+    "#version 330 core\n"
+    "in vec2 v_uv;\n"
+    "in vec4 v_color;\n"
+    "flat in vec4 v_rect;\n"
+    "uniform vec2 u_screen_size;\n"
+    "out vec4 out_color;\n" ROUNDED_FRAGMENT(
+        "vec2(gl_FragCoord.x, u_screen_size.y - gl_FragCoord.y)");
+
+static const char _rounded_vk[] =
+    "#version 450\n"
+    "layout(location = 0) in vec2 v_uv;\n"
+    "layout(location = 1) in vec4 v_color;\n"
+    "layout(location = 5) flat in vec4 v_rect;\n"
+    "layout(location = 0) out vec4 out_color;\n" ROUNDED_FRAGMENT(
+        "gl_FragCoord.xy");
+
+#undef ROUNDED_FRAGMENT
 
 struct options_t {
   bool     vulkan;
@@ -34,7 +69,7 @@ struct results_t {
 
 struct scene_t {
   struct lf_state_t *leif;
-  struct renderer_t  renderer;
+  struct rn_image_t  rounded_marker;
   double             animation_time;
   bool               draw_failed;
 };
@@ -174,9 +209,18 @@ static double _animation_clock(void *user) {
 
 static void _rounded_rect(void *user, float x, float y, float width,
                           float height, float radius, uint32_t color) {
-  struct scene_t *scene = user;
-  rn_result_t     result = renderer_rounded_rect(
-      &scene->renderer, (struct rn_rect_t){x, y, width, height}, radius, color);
+  struct scene_t   *scene = user;
+  struct rn_image_t marker = scene->rounded_marker;
+  /* leif has already clamped the radius. the shader reads it from the uv. */
+  marker.uv[0] = marker.uv[2] = radius;
+  marker.uv[1] = marker.uv[3] = radius * radius;
+  const float             scale = 1.0f / 255.0f;
+  const struct rn_color_t tint = {
+      (color >> 24) * scale, ((color >> 16) & 0xff) * scale,
+      ((color >> 8) & 0xff) * scale, (color & 0xff) * scale};
+  rn_result_t result =
+      rn_draw_texture(lf_runara_state(scene->leif), &marker,
+                      (struct rn_rect_t){x, y, width, height}, tint);
   if (result != RN_OK)
     scene->draw_failed = true;
 }
@@ -187,7 +231,6 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
       .mode = RN_VK_TARGET_MANAGED,
       .user = window,
       .instance_extensions = _vk_extensions,
-      .shader_fragment_dedicated_spirv = renderer_vulkan_fragment_shaders(),
   };
   const struct rn_init_options_t runara = {
       .render_backend =
@@ -195,8 +238,7 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
       .enable_damage = damaged,
       .gl_load_proc = vulkan ? NULL : gpu_gl_load_proc,
       .vk_options = vulkan ? &vk : NULL,
-      .shader_fragment_dedicated_src =
-          vulkan ? NULL : renderer_fragment_shader(RN_RENDER_BACKEND_OPENGL),
+      .shader_fragment_dedicated_src = vulkan ? _rounded_vk : _rounded_gl,
   };
   struct lf_init_options_t leif_options = {
       .runara_options = &runara,
@@ -246,8 +288,11 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
   if (result == RN_OK && damaged)
     result = rn_damage_target_set(rn, target);
 
-  if (result == RN_OK)
-    result = renderer_init(&scene->renderer, rn);
+  if (result == RN_OK) {
+    const uint8_t white[] = {255, 255, 255, 255};
+    result = rn_image_dedicated(rn, 1, 1, white, sizeof(white),
+                                &scene->rounded_marker);
+  }
 
   if (result != RN_OK) {
     fprintf(stderr, "Renderer initialization failed: %s\n",
@@ -255,14 +300,14 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
     return false;
   }
 
-  void *font = lf_font_load(scene->leif, FONT_PATH, 16, 0);
+  void *font = lf_font_load(scene->leif, RUNARA_FONT_PATH, 16, 0);
   if (!font) {
-    fprintf(stderr, "Could not load %s\n", FONT_PATH);
+    fprintf(stderr, "Could not load %s\n", RUNARA_FONT_PATH);
     return false;
   }
 
   lf_use_font(scene->leif, font);
-  lf_set_clear_color(scene->leif, UINT32_C(0x161b24ff));
+  lf_set_clear_color(scene->leif, UINT32_C(0x181818ff));
   return true;
 }
 
@@ -390,7 +435,6 @@ static bool _run(const struct options_t *options, bool damaged,
   if (!ok)
     fprintf(stderr, "%s benchmark run failed\n", mode);
 
-  renderer_fini(&scene.renderer);
   lf_state_fini(scene.leif);
   glfwDestroyWindow(window);
   return ok;
