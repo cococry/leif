@@ -56,18 +56,18 @@ struct rn_state_t;
 #define LF_BLUE  UINT32_C(0x0000ffff)
 #define LF_GREEN UINT32_C(0x00ff00ff)
 
-#define LF_MOUSE_BUTTON_1         0
-#define LF_MOUSE_BUTTON_2         1
-#define LF_MOUSE_BUTTON_3         2
-#define LF_MOUSE_BUTTON_4         3
-#define LF_MOUSE_BUTTON_5         4
-#define LF_MOUSE_BUTTON_6         5
-#define LF_MOUSE_BUTTON_7         6
-#define LF_MOUSE_BUTTON_8         7
-#define LF_MOUSE_BUTTON_LAST      LF_MOUSE_BUTTON_8
-#define LF_MOUSE_BUTTON_LEFT      LF_MOUSE_BUTTON_1
-#define LF_MOUSE_BUTTON_RIGHT     LF_MOUSE_BUTTON_2
-#define LF_MOUSE_BUTTON_MIDDLE    LF_MOUSE_BUTTON_3
+#define LF_MOUSE_BUTTON_1      0
+#define LF_MOUSE_BUTTON_2      1
+#define LF_MOUSE_BUTTON_3      2
+#define LF_MOUSE_BUTTON_4      3
+#define LF_MOUSE_BUTTON_5      4
+#define LF_MOUSE_BUTTON_6      5
+#define LF_MOUSE_BUTTON_7      6
+#define LF_MOUSE_BUTTON_8      7
+#define LF_MOUSE_BUTTON_LAST   LF_MOUSE_BUTTON_8
+#define LF_MOUSE_BUTTON_LEFT   LF_MOUSE_BUTTON_1
+#define LF_MOUSE_BUTTON_RIGHT  LF_MOUSE_BUTTON_2
+#define LF_MOUSE_BUTTON_MIDDLE LF_MOUSE_BUTTON_3
 
 struct lf_position_t {
   float x, y;
@@ -77,6 +77,22 @@ struct lf_rect_t {
   float x, y, width, height;
 };
 
+#define LF_MAX_DAMAGE_RECTS 32
+
+/* a damage rectangle in framebuffer pixels, rounded outward, with a top-left
+ * origin. */
+struct lf_damage_rect_t {
+  int32_t  x, y;
+  uint32_t width, height;
+};
+
+/* A list of damage rectangles. */
+struct lf_damage_t {
+  const struct lf_damage_rect_t *rects;
+  size_t                         count;
+};
+
+/* A unique identifier for a leif UI element. */
 typedef uint64_t lf_id_t;
 
 enum lf_layout_direction_t {
@@ -91,10 +107,11 @@ enum lf_sizing_t {
 
 struct lf_render_implementation_t {
   void (*begin_render)(void *ext_state);
-  /* used by renderers that do not provide render_text_colored. */
   void (*render_text)(void *ext_state, float x, float y, const char *text,
-                      void *font);
-  /* optional. text with no measure callback takes up no content space. */
+                      void *font, uint32_t color);
+  /* required. custom renderers should include painted text in the measured
+   * bounds.
+   */
   void (*measure_text)(void *ext_state, const char *text, void *font,
                        float *o_width, float *o_height);
   void (*end_render)(void *ext_state);
@@ -102,8 +119,6 @@ struct lf_render_implementation_t {
   void *(*font_load)(void *ext_state, const char *path, uint32_t size_px,
                      uint32_t face_index);
   void (*resize_canvas)(void *ext_state, uint32_t width, uint32_t height);
-  void (*render_text_colored)(void *ext_state, float x, float y,
-                              const char *text, void *font, uint32_t color);
   void (*render_rect)(void *ext_state, float x, float y, float width,
                       float height, uint32_t color);
   /* optional. clips subsequent text draws in screen coordinates. copy the
@@ -141,13 +156,13 @@ struct lf_style_t {
 
 struct lf_interaction_t {
   bool clicked; /* the press and release both hit the element */
-  bool held;    /* the element owns the current press, even outside its bounds */
+  bool held; /* the element owns the current press, even outside its bounds */
   bool hovered; /* the current cursor is over the element */
 };
 
 struct lf_element_id_t {
   lf_id_t key;
-  size_t ordinal; /* zero for explicit ids */
+  size_t  ordinal; /* zero for explicit ids */
 };
 
 enum lf_event_type_t {
@@ -158,23 +173,24 @@ enum lf_event_type_t {
 
 struct lf_element_properties_t {
   struct lf_style_t style;
-  const char *text;
-  void *font;
+  const char       *text;
+  void             *font;
 };
 
 struct lf_element_event_t {
-  struct lf_state_t *state;
-  struct lf_element_id_t id;
-  enum lf_event_type_t type;
+  struct lf_state_t      *state;
+  struct lf_element_id_t  id;
+  enum lf_event_type_t    type;
   struct lf_interaction_t interaction;
-  struct lf_rect_t bounds; /* base bounds used for hit testing */
+  /* base bounds used for hit testing */
+  struct lf_rect_t bounds;
   /* changes to these properties affect only this pass. text remains valid
    * through lf_end, just like other submitted text.
    */
   struct lf_element_properties_t properties;
 };
 
-typedef void (*lf_event_callback_t)(void *user_data,
+typedef void (*lf_event_callback_t)(void                      *user_data,
                                     struct lf_element_event_t *event);
 
 struct lf_button_options_t {
@@ -186,7 +202,7 @@ struct lf_button_options_t {
   lf_event_callback_t on_click;
   lf_event_callback_t on_hover;
   lf_event_callback_t on_hold;
-  void *user_data;
+  void               *user_data;
 };
 
 struct lf_init_options_t {
@@ -198,7 +214,7 @@ struct lf_init_options_t {
    * measurement runs during layout, outside begin_render and end_render.
    */
   struct lf_render_implementation_t render_impl;
-  void *render_state;
+  void                             *render_state;
 
 #if LEIF_RUNARA_ENABLED
   /* leif owns the runara renderer and text state created from these options. */
@@ -235,14 +251,13 @@ void lf_cursor_pos_event(struct lf_state_t *state, float x, float y);
 /* reports a mouse button edge. it uses the most recently reported cursor
  * position, and the next pass processes the latest left press and its release.
  */
-void lf_mouse_button_event(struct lf_state_t *state, uint8_t button, bool pressed);
+void lf_mouse_button_event(struct lf_state_t *state, uint8_t button,
+                           bool pressed);
 /* discards pending mouse edges and clears the captured press, for example
  * when the host suspends ui passes while minimized.
  */
 void lf_cancel_mouse_input(struct lf_state_t *state);
-/* consumes a pending request for a follow-up pass, for example to clear a
- * click callback's presentation in a blocking loop. a new pass clears it.
- */
+/* consumes a pending update request for a follow-up pass */
 bool lf_take_update_request(struct lf_state_t *state);
 /* loads a font face at the given pixel size. index zero is the default face.
  * runara font handles belong to the state and stay valid until teardown.
@@ -268,7 +283,8 @@ bool lf_button_id(struct lf_state_t *state, lf_id_t id, const char *label);
  * the base colors come from the pending style, with white as the default
  * background. the default shade follows hover and hold on the current pass.
  */
-struct lf_interaction_t lf_button_ex(struct lf_state_t *state, const char *label,
+struct lf_interaction_t lf_button_ex(struct lf_state_t                *state,
+                                     const char                       *label,
                                      const struct lf_button_options_t *options);
 
 static inline float _lf_style_margin(struct lf_style_t *style, float value) {
@@ -358,6 +374,15 @@ void lf_div(struct lf_state_t *state);
 /* resolves the div's final size and advances the parent layout. also returns
  * the resolved final size. */
 struct lf_rect_t lf_div_end(struct lf_state_t *state);
+/* finishes submission and resolves the current frame without rendering it.
+ * call after all elements and before lf_end. repeated queries are cached.
+ * NULL means full damage. an empty list means no visible changes.
+ * compares commands and their clips against the last rendered frame, covering
+ * both old and new painted bounds. overlapping regions are merged. a long list
+ * is collapsed to a bounding rectangle to keep storage bounded. the returned
+ * storage belongs to Leif until the next pass.
+ */
+const struct lf_damage_t *lf_get_damage_rects(struct lf_state_t *state);
 /* ends the leif pass and renders only if the queued drawing changed or the
  * last frame was invalidated. returns true if it rendered anything and false if
  * nothing was rendered.
@@ -488,12 +513,12 @@ struct lf_size_t {
 
 struct lf_text_metrics_t {
   struct lf_size_t size;
-  bool valid;
+  bool             valid;
 };
 
 struct lf_element_box_t {
   struct lf_rect_t rect;
-  float wrap_width;
+  float            wrap_width;
 };
 
 struct lf_layout_t {
@@ -515,11 +540,15 @@ struct lf_draw_command_t {
   enum lf_draw_command_type_t type;
   struct lf_position_t        position;
   uint32_t                    color;
+  /* clipped painted bounds saved with the frame. a negative width is unknown.
+   */
+  struct lf_rect_t paint_bounds;
   union {
     struct {
-      const char *value;
-      void       *font;
-      float       wrap_width;
+      const char      *value;
+      void            *font;
+      float            wrap_width;
+      struct lf_size_t size;
     } text;
     struct {
       float  width, height;
@@ -535,7 +564,7 @@ struct lf_clip_scope_t {
 
 struct lf_mouse_edges_t {
   struct lf_position_t press_pos, release_pos;
-  bool pressed, released;
+  bool                 pressed, released;
 };
 
 struct lf_state_t {
@@ -543,20 +572,20 @@ struct lf_state_t {
   struct lf_render_implementation_t render_impl;
   void                             *render_state;
 
-  struct lf_position_t              cursor_pos, frame_cursor_pos;
-  struct lf_mouse_edges_t           mouse_edges, pending_mouse_edges;
-  struct lf_element_id_t            active_element;
-  size_t                            next_element_ordinal;
-  bool                              active_element_seen;
-  bool                              update_requested;
+  struct lf_position_t    cursor_pos, frame_cursor_pos;
+  struct lf_mouse_edges_t mouse_edges, pending_mouse_edges;
+  struct lf_element_id_t  active_element;
+  size_t                  next_element_ordinal;
+  bool                    active_element_seen;
+  bool                    update_requested;
 
-  void                             *current_font;
-  uint32_t                          canvas_width, canvas_height;
-  bool                              canvas_sized;
-  bool                              clear_color_set;
-  uint32_t                          clear_color;
+  void    *current_font;
+  uint32_t canvas_width, canvas_height;
+  bool     canvas_sized;
+  bool     clear_color_set;
+  uint32_t clear_color;
   void (*present)(void *user_data);
-  void                             *present_user_data;
+  void *present_user_data;
 
   struct lf_layout_t layouts[128];
   size_t             layout_depth;
@@ -573,8 +602,12 @@ struct lf_state_t {
   size_t                    previous_cmds_num;
   char                     *previous_text;
   size_t                    previous_text_cap;
-  bool                      previous_unbounded_root;
   bool                      frame_valid;
+
+  struct lf_damage_rect_t damage_rects[LF_MAX_DAMAGE_RECTS];
+  struct lf_damage_t      damage;
+  bool                    full_damage;
+  bool                    frame_prepared;
 
 #if LEIF_RUNARA_ENABLED
   struct rn_state_t             *runara;
@@ -851,7 +884,7 @@ static lf_id_t _lf_element_key(const char *label) {
 }
 
 static bool _lf_point_intersects_rect(struct lf_position_t point,
-                                     struct lf_rect_t rect) {
+                                      struct lf_rect_t     rect) {
   return point.x >= rect.x && point.x < rect.x + rect.width &&
          point.y >= rect.y && point.y < rect.y + rect.height;
 }
@@ -882,7 +915,7 @@ static bool _lf_hit_test(const struct lf_state_t *state,
 
 static struct lf_interaction_t _lf_element_interact(struct lf_state_t *state,
                                                     struct lf_element_id_t *id,
-                                                    const char *label,
+                                                    const char      *label,
                                                     struct lf_rect_t rect) {
   struct lf_interaction_t interaction = {
       .hovered = _lf_hit_test(state, state->frame_cursor_pos, rect),
@@ -906,7 +939,8 @@ static struct lf_interaction_t _lf_element_interact(struct lf_state_t *state,
   interaction.held = !state->mouse_edges.released;
   if (state->mouse_edges.released) {
     state->active_element = (struct lf_element_id_t){0};
-    interaction.clicked = _lf_hit_test(state, state->mouse_edges.release_pos, rect);
+    interaction.clicked =
+        _lf_hit_test(state, state->mouse_edges.release_pos, rect);
   }
 
   return interaction;
@@ -985,10 +1019,10 @@ static float _lf_layout_remaining_width(const struct lf_layout_t *layout,
                       style->margin_left + style->margin_right, 0);
 }
 
-static float _lf_layout_wrap_width(const struct lf_state_t *state,
+static float _lf_layout_wrap_width(const struct lf_state_t  *state,
                                    const struct lf_layout_t *parent,
-                                   const struct lf_style_t *style,
-                                   float                    width) {
+                                   const struct lf_style_t  *style,
+                                   float                     width) {
   if (width < 0) {
     /* fit-content layouts inherit a limit from the available horizontal space
      */
@@ -1003,9 +1037,9 @@ static float _lf_layout_wrap_width(const struct lf_state_t *state,
   return _lf_fit_axis(width, 0, style->padding_left + style->padding_right, 0);
 }
 
-static struct lf_size_t _lf_layout_box_size(const struct lf_state_t *state,
+static struct lf_size_t _lf_layout_box_size(const struct lf_state_t  *state,
                                             const struct lf_layout_t *parent,
-                                            const struct lf_style_t *style) {
+                                            const struct lf_style_t  *style) {
   if (!parent && state->canvas_sized &&
       (!state->canvas_width || !state->canvas_height))
     return (struct lf_size_t){0};
@@ -1054,7 +1088,7 @@ static struct lf_size_t _lf_layout_box_size(const struct lf_state_t *state,
 }
 
 static float _lf_text_wrap_width(const struct lf_state_t *state,
-                                 float available) {
+                                 float                    available) {
   const struct lf_render_implementation_t *render = &state->render_impl;
   return render->measure_text_wrapped && render->render_text_wrapped &&
                  available > 0 && isfinite(available)
@@ -1063,8 +1097,8 @@ static float _lf_text_wrap_width(const struct lf_state_t *state,
 }
 
 static struct lf_text_metrics_t _lf_measure_text(const struct lf_state_t *state,
-                                                const char *text, void *font,
-                                                float wrap_width) {
+                                                 const char *text, void *font,
+                                                 float wrap_width) {
   struct lf_text_metrics_t metrics = {0};
   if (!text || !*text)
     return metrics;
@@ -1079,14 +1113,13 @@ static struct lf_text_metrics_t _lf_measure_text(const struct lf_state_t *state,
   if (wrap_width > 0) {
     render->measure_text_wrapped(state->render_state, text, font, wrap_width,
                                  &metrics.size.width, &metrics.size.height);
-  } else if (render->measure_text) {
+  } else {
     render->measure_text(state->render_state, text, font, &metrics.size.width,
                          &metrics.size.height);
   }
 
   float width = metrics.size.width, height = metrics.size.height;
-  if ((wrap_width > 0 || render->measure_text) &&
-      (!isfinite(width) || !isfinite(height) || width < 0 || height <= 0))
+  if (!isfinite(width) || !isfinite(height) || width < 0 || height <= 0)
     return metrics;
 
   if (wrap_width > 0 && width > wrap_width)
@@ -1096,11 +1129,11 @@ static struct lf_text_metrics_t _lf_measure_text(const struct lf_state_t *state,
   return metrics;
 }
 
-static struct lf_element_box_t
-_lf_element_box(const struct lf_state_t *state, const struct lf_style_t *style) {
+static struct lf_element_box_t _lf_element_box(const struct lf_state_t *state,
+                                               const struct lf_style_t *style) {
   const struct lf_layout_t *parent = _lf_layout_current_const(state);
-  struct lf_position_t position = _lf_layout_place(parent, style);
-  struct lf_size_t size = _lf_layout_box_size(state, parent, style);
+  struct lf_position_t      position = _lf_layout_place(parent, style);
+  struct lf_size_t          size = _lf_layout_box_size(state, parent, style);
   return (struct lf_element_box_t){
       .rect = {parent->screen_origin.x + position.x,
                parent->screen_origin.y + position.y, size.width, size.height},
@@ -1109,7 +1142,7 @@ _lf_element_box(const struct lf_state_t *state, const struct lf_style_t *style) 
   };
 }
 
-static struct lf_rect_t _lf_element_bounds(struct lf_rect_t rect,
+static struct lf_rect_t _lf_element_bounds(struct lf_rect_t         rect,
                                            const struct lf_style_t *style,
                                            struct lf_text_metrics_t text) {
   if (rect.width < 0)
@@ -1174,21 +1207,25 @@ static struct lf_draw_command_t _lf_rect_command(struct lf_position_t position,
 
 static struct lf_draw_command_t
 _lf_text_command(struct lf_position_t position, const char *text, void *font,
-                 float wrap_width, uint32_t color) {
+                 float wrap_width, uint32_t color, struct lf_size_t size) {
   return (struct lf_draw_command_t){
       .type = LF_DRAW_COMMAND_TEXT,
       .position = position,
       .color = color,
-      .data.text = {.value = text, .font = font, .wrap_width = wrap_width},
+      .data.text = {.value = text,
+                    .font = font,
+                    .wrap_width = wrap_width,
+                    .size = size},
   };
 }
 
-static void _lf_queue_element(struct lf_state_t *state,
+static void _lf_queue_element(struct lf_state_t                    *state,
                               const struct lf_element_properties_t *properties,
                               struct lf_rect_t bounds, float wrap_width,
-                              bool has_text) {
+                              struct lf_text_metrics_t text) {
+  bool                     has_text = text.valid;
   const struct lf_style_t *style = &properties->style;
-  struct lf_layout_t *parent = _lf_layout_current(state);
+  struct lf_layout_t      *parent = _lf_layout_current(state);
   _lf_layout_allocate(parent, bounds.width, bounds.height, style);
   if (parent->command_index == SIZE_MAX ||
       (!has_text && !_lf_has_background(state, style->color)))
@@ -1209,7 +1246,7 @@ static void _lf_queue_element(struct lf_state_t *state,
     struct lf_position_t position = {bounds.x + style->padding_left,
                                      bounds.y + style->padding_top};
     commands[1] = _lf_text_command(position, properties->text, properties->font,
-                                   wrap_width, style->text_color);
+                                   wrap_width, style->text_color, text.size);
   }
 }
 
@@ -1291,37 +1328,246 @@ static bool _lf_clip_rect(struct lf_rect_t       *rect,
   return rect->width > 0 && rect->height > 0;
 }
 
-static bool _lf_frame_matches(const struct lf_state_t *state,
-                              bool unbounded_root) {
-  if (!state->frame_valid || unbounded_root != state->previous_unbounded_root ||
-      state->draw_cmds_num != state->previous_cmds_num)
+static bool _lf_rect_matches(struct lf_rect_t a, struct lf_rect_t b) {
+  return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+}
+
+static bool _lf_command_matches(const struct lf_draw_command_t *a,
+                                const struct lf_draw_command_t *b) {
+  if (a->type != b->type || a->position.x != b->position.x ||
+      a->position.y != b->position.y)
     return false;
 
-  for (size_t i = 0; i < state->draw_cmds_num; i++) {
-    const struct lf_draw_command_t *current = &state->draw_cmds[i];
-    const struct lf_draw_command_t *previous = &state->previous_cmds[i];
-    if (current->type != previous->type || current->color != previous->color ||
-        current->position.x != previous->position.x ||
-        current->position.y != previous->position.y)
-      return false;
-
-    if (current->type == LF_DRAW_COMMAND_TEXT) {
-      if (current->data.text.font != previous->data.text.font ||
-          current->data.text.wrap_width != previous->data.text.wrap_width ||
-          strcmp(current->data.text.value, previous->data.text.value))
-        return false;
-    } else {
-      if (current->data.rect.width != previous->data.rect.width ||
-          current->data.rect.height != previous->data.rect.height ||
-          current->data.rect.end_index != previous->data.rect.end_index)
-        return false;
-    }
+  if (a->type == LF_DRAW_COMMAND_TEXT) {
+    return a->data.text.font == b->data.text.font &&
+           a->data.text.wrap_width == b->data.text.wrap_width &&
+           a->data.text.size.width == b->data.text.size.width &&
+           a->data.text.size.height == b->data.text.size.height &&
+           !strcmp(a->data.text.value, b->data.text.value);
   }
+
+  return a->data.rect.width == b->data.rect.width &&
+         a->data.rect.height == b->data.rect.height;
+}
+
+static const struct lf_rect_t *
+_lf_command_clip(const struct lf_draw_command_t *command, size_t index,
+                 struct lf_clip_scope_t *scopes, size_t *depth,
+                 const struct lf_rect_t *canvas_clip) {
+  while (*depth && scopes[*depth - 1].end_index == index) {
+    (*depth)--;
+  }
+
+  const struct lf_rect_t *clip =
+      *depth ? &scopes[*depth - 1].rect : canvas_clip;
+  if (command->type == LF_DRAW_COMMAND_CONTAINER &&
+      command->data.rect.end_index > index + 1) {
+    struct lf_rect_t rect = {command->position.x, command->position.y,
+                             command->data.rect.width,
+                             command->data.rect.height};
+    if (!_lf_clip_rect(&rect, clip))
+      rect = (struct lf_rect_t){0};
+
+    scopes[(*depth)++] =
+        (struct lf_clip_scope_t){rect, command->data.rect.end_index};
+  }
+
+  return clip;
+}
+
+static bool _lf_command_bounds(struct lf_state_t        *state,
+                               struct lf_draw_command_t *command,
+                               const struct lf_rect_t   *clip,
+                               const struct lf_rect_t   *cached) {
+  struct lf_rect_t rect = {command->position.x, command->position.y, 0, 0};
+  command->paint_bounds = (struct lf_rect_t){0};
+  if (clip && !(clip->width > 0 && clip->height > 0))
+    return true;
+
+  if (command->type == LF_DRAW_COMMAND_TEXT) {
+    if (cached) {
+      command->paint_bounds = *cached;
+      return true;
+    }
+
+#if LEIF_RUNARA_ENABLED
+    struct rn_rect_t      bounds;
+    float                 wrap_width = command->data.text.wrap_width;
+    rn_text_font_handle_t font =
+        *(const rn_text_font_handle_t *)command->data.text.font;
+    if (rn_text_measure_exact(
+            state->runara_text, rect.x, rect.y, command->data.text.value, font,
+            wrap_width > 0 ? wrap_width : FLT_MAX, &bounds) != RN_OK) {
+      command->paint_bounds.width = -1;
+      return false;
+    }
+
+    rect = (struct lf_rect_t){bounds.x, bounds.y, bounds.width, bounds.height};
+#else
+    rect.width = command->data.text.size.width;
+    rect.height = command->data.text.size.height;
+#endif
+
+    if (!state->render_impl.set_text_clip)
+      clip = NULL;
+  } else {
+    if (!_lf_has_background(state, command->color))
+      return true;
+
+    rect.width = command->data.rect.width;
+    rect.height = command->data.rect.height;
+  }
+
+  if (!isfinite(rect.x) || !isfinite(rect.y) || !isfinite(rect.width) ||
+      !isfinite(rect.height) || !isfinite(rect.x + rect.width) ||
+      !isfinite(rect.y + rect.height)) {
+    command->paint_bounds.width = -1;
+    return false;
+  }
+
+  if (_lf_clip_rect(&rect, clip))
+    command->paint_bounds = rect;
 
   return true;
 }
 
-static bool _lf_remember_frame(struct lf_state_t *state, bool unbounded_root) {
+static bool _lf_damage_add(struct lf_state_t *state, struct lf_rect_t rect) {
+  if (rect.width < 0)
+    return false;
+
+  if (!(rect.width > 0 && rect.height > 0))
+    return true;
+
+  double x1 = floor((double)rect.x), y1 = floor((double)rect.y);
+  double x2 = ceil((double)rect.x + rect.width);
+  double y2 = ceil((double)rect.y + rect.height);
+  if (!isfinite(x1) || !isfinite(y1) || !isfinite(x2) || !isfinite(y2) ||
+      x1 < INT32_MIN || x1 > INT32_MAX || y1 < INT32_MIN || y1 > INT32_MAX ||
+      x2 - x1 > UINT32_MAX || y2 - y1 > UINT32_MAX)
+    return false;
+
+  int64_t left = (int64_t)x1, top = (int64_t)y1;
+  int64_t right = (int64_t)x2, bottom = (int64_t)y2;
+  for (size_t i = 0; i < state->damage.count;) {
+    const struct lf_damage_rect_t *other = &state->damage_rects[i];
+    int64_t other_right = (int64_t)other->x + other->width;
+    int64_t other_bottom = (int64_t)other->y + other->height;
+    if (right < other->x || other_right < left || bottom < other->y ||
+        other_bottom < top) {
+      i++;
+      continue;
+    }
+
+    left = left < other->x ? left : other->x;
+    top = top < other->y ? top : other->y;
+    right = right > other_right ? right : other_right;
+    bottom = bottom > other_bottom ? bottom : other_bottom;
+    state->damage_rects[i] = state->damage_rects[--state->damage.count];
+    i = 0;
+  }
+
+  /* keep a bounded list even when many disjoint commands change at once. */
+  if (state->damage.count == LF_MAX_DAMAGE_RECTS) {
+    for (size_t i = 0; i < state->damage.count; i++) {
+      const struct lf_damage_rect_t *other = &state->damage_rects[i];
+      int64_t other_right = (int64_t)other->x + other->width;
+      int64_t other_bottom = (int64_t)other->y + other->height;
+      left = left < other->x ? left : other->x;
+      top = top < other->y ? top : other->y;
+      right = right > other_right ? right : other_right;
+      bottom = bottom > other_bottom ? bottom : other_bottom;
+    }
+
+    state->damage.count = 0;
+  }
+
+  if (right - left > UINT32_MAX || bottom - top > UINT32_MAX)
+    return false;
+
+  state->damage_rects[state->damage.count++] = (struct lf_damage_rect_t){
+      (int32_t)left,
+      (int32_t)top,
+      (uint32_t)(right - left),
+      (uint32_t)(bottom - top),
+  };
+  return true;
+}
+
+static bool _lf_calculate_damage(struct lf_state_t *state) {
+  bool valid = state->frame_valid;
+  if (valid && state->draw_cmds_num == state->previous_cmds_num) {
+    size_t i = 0;
+    for (; i < state->draw_cmds_num; i++) {
+      struct lf_draw_command_t       *current = &state->draw_cmds[i];
+      const struct lf_draw_command_t *previous = &state->previous_cmds[i];
+      if (!_lf_command_matches(current, previous) ||
+          current->color != previous->color ||
+          previous->paint_bounds.width < 0 ||
+          (current->type == LF_DRAW_COMMAND_CONTAINER &&
+           current->data.rect.end_index != previous->data.rect.end_index))
+        break;
+
+      current->paint_bounds = previous->paint_bounds;
+    }
+
+    if (i == state->draw_cmds_num)
+      return true;
+  }
+
+  struct lf_clip_scope_t
+      current_scopes[sizeof(state->layouts) / sizeof(*state->layouts)],
+      previous_scopes[sizeof(state->layouts) / sizeof(*state->layouts)];
+  size_t                  current_depth = 0, previous_depth = 0;
+  const struct lf_rect_t  canvas = {0, 0, (float)state->canvas_width,
+                                    (float)state->canvas_height};
+  const struct lf_rect_t *canvas_clip = state->canvas_sized ? &canvas : NULL;
+  size_t count = state->draw_cmds_num > state->previous_cmds_num
+                     ? state->draw_cmds_num
+                     : state->previous_cmds_num;
+  for (size_t i = 0; i < count; i++) {
+    struct lf_draw_command_t *current =
+        i < state->draw_cmds_num ? &state->draw_cmds[i] : NULL;
+    const struct lf_draw_command_t *previous =
+        i < state->previous_cmds_num ? &state->previous_cmds[i] : NULL;
+    const struct lf_rect_t *current_clip =
+        current ? _lf_command_clip(current, i, current_scopes, &current_depth,
+                                   canvas_clip)
+                : NULL;
+    const struct lf_rect_t *previous_clip =
+        previous ? _lf_command_clip(previous, i, previous_scopes,
+                                    &previous_depth, canvas_clip)
+                 : NULL;
+    bool matches =
+        current && previous && _lf_command_matches(current, previous);
+    bool clip_matches = current_clip && previous_clip
+                            ? _lf_rect_matches(*current_clip, *previous_clip)
+                            : current_clip == previous_clip;
+    if (current) {
+      const struct lf_rect_t *cached = state->frame_valid && matches &&
+                                               clip_matches &&
+                                               previous->paint_bounds.width >= 0
+                                           ? &previous->paint_bounds
+                                           : NULL;
+      if (!_lf_command_bounds(state, current, current_clip, cached))
+        valid = false;
+    }
+
+    if (!valid)
+      continue;
+
+    if (matches && clip_matches && current->color == previous->color &&
+        _lf_rect_matches(current->paint_bounds, previous->paint_bounds))
+      continue;
+
+    if ((previous && !_lf_damage_add(state, previous->paint_bounds)) ||
+        (current && !_lf_damage_add(state, current->paint_bounds)))
+      valid = false;
+  }
+
+  return valid;
+}
+
+static bool _lf_remember_frame(struct lf_state_t *state) {
   size_t text_size = 0;
   for (size_t i = 0; i < state->draw_cmds_num; i++) {
     const struct lf_draw_command_t *command = &state->draw_cmds[i];
@@ -1343,7 +1589,8 @@ static bool _lf_remember_frame(struct lf_state_t *state, bool unbounded_root) {
     state->previous_text_cap = text_size;
   }
 
-  /* the caller only owns the text through lf_end, so the saved frame owns a copy */
+  /* the caller only owns the text through lf_end, so the saved frame owns a
+   * copy */
   char *text = state->previous_text;
   for (size_t i = 0; i < state->draw_cmds_num; i++) {
     struct lf_draw_command_t *command = &state->draw_cmds[i];
@@ -1360,14 +1607,13 @@ static bool _lf_remember_frame(struct lf_state_t *state, bool unbounded_root) {
   state->previous_cmds = state->draw_cmds;
   state->previous_cmds_cap = state->draw_cmds_cap;
   state->previous_cmds_num = state->draw_cmds_num;
-  state->previous_unbounded_root = unbounded_root;
   state->draw_cmds = commands;
   state->draw_cmds_cap = capacity;
   state->draw_cmds_num = 0;
   return true;
 }
 
-static void _lf_draw_dispatch(struct lf_state_t *state, bool unbounded_root) {
+static void _lf_draw_dispatch(struct lf_state_t *state) {
   const struct lf_render_implementation_t *render = &state->render_impl;
   void                                    *context = state->render_state;
   struct lf_clip_scope_t
@@ -1398,12 +1644,9 @@ static void _lf_draw_dispatch(struct lf_state_t *state, bool unbounded_root) {
         render->render_text_wrapped(
             context, x, y, command->data.text.value, command->data.text.font,
             command->data.text.wrap_width, command->color);
-      } else if (render->render_text_colored) {
-        render->render_text_colored(context, x, y, command->data.text.value,
-                                    command->data.text.font, command->color);
       } else {
         render->render_text(context, x, y, command->data.text.value,
-                            command->data.text.font);
+                            command->data.text.font, command->color);
       }
 
       continue;
@@ -1417,7 +1660,7 @@ static void _lf_draw_dispatch(struct lf_state_t *state, bool unbounded_root) {
                           command->color);
     }
 
-    if (command->type == LF_DRAW_COMMAND_CONTAINER && (i || !unbounded_root)) {
+    if (command->type == LF_DRAW_COMMAND_CONTAINER) {
       size_t end_index = command->data.rect.end_index;
       if (!visible) {
         i = end_index - 1;
@@ -1675,7 +1918,7 @@ static bool _lf_runara_init(struct lf_state_t              *state,
       .end_render = _lf_runara_end,
       .font_load = _lf_runara_font_load,
       .resize_canvas = _lf_runara_resize_canvas,
-      .render_text_colored = _lf_runara_render_text,
+      .render_text = _lf_runara_render_text,
       .render_rect = _lf_runara_render_rect,
       .set_text_clip = _lf_runara_set_text_clip,
       .measure_text_wrapped = _lf_runara_measure_text_wrapped,
@@ -1721,12 +1964,11 @@ struct lf_state_t *lf_state_init(struct lf_init_options_t *opts) {
   }
 #else
   if (!opts || !opts->render_impl.begin_render ||
-      !opts->render_impl.end_render ||
-      (!opts->render_impl.render_text &&
-       !opts->render_impl.render_text_colored) ||
-      !opts->render_impl.font_load) {
+      !opts->render_impl.end_render || !opts->render_impl.render_text ||
+      !opts->render_impl.measure_text || !opts->render_impl.font_load) {
     LF_ERROR(&state->log, "STATE",
-             "custom renderer requires begin, end, text, and font callbacks");
+             "custom renderer requires begin, end, text, measure, and font "
+             "callbacks");
     lf_state_fini(state);
     return NULL;
   }
@@ -1802,6 +2044,7 @@ void lf_resize_canvas(struct lf_state_t *state, uint32_t width,
 void lf_invalidate_frame(struct lf_state_t *state) {
   assert(state);
   state->frame_valid = false;
+  state->full_damage = true;
 }
 
 void lf_cursor_pos_event(struct lf_state_t *state, float x, float y) {
@@ -1809,7 +2052,8 @@ void lf_cursor_pos_event(struct lf_state_t *state, float x, float y) {
   state->cursor_pos = (struct lf_position_t){x, y};
 }
 
-void lf_mouse_button_event(struct lf_state_t *state, uint8_t button, bool pressed) {
+void lf_mouse_button_event(struct lf_state_t *state, uint8_t button,
+                           bool pressed) {
   assert(state);
   if (button != LF_MOUSE_BUTTON_LEFT)
     return;
@@ -1882,11 +2126,12 @@ bool lf_button_id(struct lf_state_t *state, lf_id_t id, const char *label) {
   return lf_button_ex(state, label, &options).clicked;
 }
 
-struct lf_interaction_t lf_button_ex(struct lf_state_t *state, const char *label,
-                                     const struct lf_button_options_t *options) {
+struct lf_interaction_t
+lf_button_ex(struct lf_state_t *state, const char *label,
+             const struct lf_button_options_t *options) {
   assert(state);
 
-  struct lf_style_t style = _lf_take_next_style(state);
+  struct lf_style_t      style = _lf_take_next_style(state);
   struct lf_element_id_t id = {.key = options ? options->id : 0};
   if (!id.key)
     id.ordinal = state->next_element_ordinal++;
@@ -1894,7 +2139,8 @@ struct lf_interaction_t lf_button_ex(struct lf_state_t *state, const char *label
   if (state->skipped_divs)
     return (struct lf_interaction_t){0};
 
-  if (state->layout_depth + 1 == sizeof(state->layouts) / sizeof(*state->layouts)) {
+  if (state->layout_depth + 1 ==
+      sizeof(state->layouts) / sizeof(*state->layouts)) {
     LF_ERROR(&state->log, "LAYOUT", "maximum div nesting depth exceeded");
     return (struct lf_interaction_t){0};
   }
@@ -1904,13 +2150,13 @@ struct lf_interaction_t lf_button_ex(struct lf_state_t *state, const char *label
   if (!style.color)
     style.color = LF_WHITE;
 
-  void *font = state->current_font;
-  struct lf_element_box_t box = _lf_element_box(state, &style);
-  struct lf_text_metrics_t text = _lf_measure_text(state, label, font,
-                                                   box.wrap_width);
-  struct lf_rect_t bounds = _lf_element_bounds(box.rect, &style, text);
-  struct lf_interaction_t interaction = _lf_element_interact(state, &id, label,
-                                                             bounds);
+  void                    *font = state->current_font;
+  struct lf_element_box_t  box = _lf_element_box(state, &style);
+  struct lf_text_metrics_t text =
+      _lf_measure_text(state, label, font, box.wrap_width);
+  struct lf_rect_t        bounds = _lf_element_bounds(box.rect, &style, text);
+  struct lf_interaction_t interaction =
+      _lf_element_interact(state, &id, label, bounds);
   lf_event_callback_t on_click =
       options && interaction.clicked ? options->on_click : NULL;
   lf_event_callback_t on_hover =
@@ -1918,7 +2164,7 @@ struct lf_interaction_t lf_button_ex(struct lf_state_t *state, const char *label
   lf_event_callback_t on_hold =
       options && interaction.held ? options->on_hold : NULL;
   void *user_data = options ? options->user_data : NULL;
-  bool has_callback = on_click || on_hover || on_hold;
+  bool  has_callback = on_click || on_hover || on_hold;
   if (has_callback && id.ordinal && !id.key)
     id.key = _lf_element_key(label);
 
@@ -1934,7 +2180,8 @@ struct lf_interaction_t lf_button_ex(struct lf_state_t *state, const char *label
     if (on_hover) {
       event.type = LF_EVENT_HOVER;
       on_hover(user_data, &event);
-    } else if ((!interaction.held || on_hold) && _lf_has_background(state, *color)) {
+    } else if ((!interaction.held || on_hold) &&
+               _lf_has_background(state, *color)) {
       *color = _lf_button_shade(*color, false);
     }
   }
@@ -1959,13 +2206,13 @@ struct lf_interaction_t lf_button_ex(struct lf_state_t *state, const char *label
     box = _lf_element_box(state, &event.properties.style);
     if (event.properties.text != label || event.properties.font != font ||
         box.wrap_width != wrap_width)
-      text = _lf_measure_text(state, event.properties.text, event.properties.font,
-                              box.wrap_width);
+      text = _lf_measure_text(state, event.properties.text,
+                              event.properties.font, box.wrap_width);
 
     bounds = _lf_element_bounds(box.rect, &event.properties.style, text);
   }
 
-  _lf_queue_element(state, &event.properties, bounds, box.wrap_width, text.valid);
+  _lf_queue_element(state, &event.properties, bounds, box.wrap_width, text);
   return interaction;
 }
 
@@ -1976,6 +2223,7 @@ void lf_begin(struct lf_state_t *state) {
   state->skipped_divs = 0;
   state->draw_cmds_num = 0;
   state->draw_cmds_failed = false;
+  state->frame_prepared = false;
   state->next_element_ordinal = 1;
   state->active_element_seen = false;
   state->update_requested = false;
@@ -2007,11 +2255,12 @@ void lf_text(struct lf_state_t *state, const char *text) {
     return;
 
   struct lf_layout_t *layout = _lf_layout_current(state);
-  float available = _lf_layout_remaining_width(layout, &style);
-  float wrap_width = _lf_text_wrap_width(
-      state, _lf_fit_axis(available, 0, style.padding_left + style.padding_right, 0));
-  struct lf_text_metrics_t metrics = _lf_measure_text(state, text, state->current_font,
-                                                      wrap_width);
+  float               available = _lf_layout_remaining_width(layout, &style);
+  float               wrap_width = _lf_text_wrap_width(
+      state,
+      _lf_fit_axis(available, 0, style.padding_left + style.padding_right, 0));
+  struct lf_text_metrics_t metrics =
+      _lf_measure_text(state, text, state->current_font, wrap_width);
   if (!metrics.valid)
     return;
 
@@ -2037,7 +2286,7 @@ void lf_text(struct lf_state_t *state, const char *text) {
   position.x += style.padding_left;
   position.y += style.padding_top;
   *command = _lf_text_command(position, text, state->current_font, wrap_width,
-                              style.text_color);
+                              style.text_color, metrics.size);
 }
 
 void lf_div(struct lf_state_t *state) {
@@ -2065,12 +2314,12 @@ struct lf_rect_t lf_div_end(struct lf_state_t *state) {
   struct lf_rect_t ret = {0};
   if (state->skipped_divs) {
     state->skipped_divs--;
-    return ret; 
+    return ret;
   }
 
   if (!state->layout_depth) {
     LF_WARN(&state->log, "LAYOUT", "div end without an open div");
-    return ret; 
+    return ret;
   }
 
   struct lf_layout_t *layout = _lf_layout_current(state);
@@ -2090,8 +2339,10 @@ struct lf_rect_t lf_div_end(struct lf_state_t *state) {
   return ret;
 }
 
-bool lf_end(struct lf_state_t *state) {
+const struct lf_damage_t *lf_get_damage_rects(struct lf_state_t *state) {
   assert(state);
+  if (state->frame_prepared)
+    return state->full_damage ? NULL : &state->damage;
 
   if (state->mouse_edges.released || !state->active_element_seen)
     state->active_element = (struct lf_element_id_t){0};
@@ -2106,14 +2357,17 @@ bool lf_end(struct lf_state_t *state) {
 
   _lf_layout_close(state, &state->layouts[0]);
   state->next_style = _lf_default_style;
-  if (state->draw_cmds_failed)
-    return false;
 
-  /* legacy text may have no extent to resolve a root without a canvas */
-  bool unbounded_root = !state->canvas_sized && !state->render_impl.measure_text &&
-                        state->layouts[0].box_size.width < 0 &&
-                        state->layouts[0].box_size.height < 0;
-  if (_lf_frame_matches(state, unbounded_root))
+  state->damage = (struct lf_damage_t){.rects = state->damage_rects};
+  state->full_damage = state->draw_cmds_failed || !_lf_calculate_damage(state);
+  state->frame_prepared = true;
+  return state->full_damage ? NULL : &state->damage;
+}
+
+bool lf_end(struct lf_state_t *state) {
+  assert(state);
+  const struct lf_damage_t *damage = lf_get_damage_rects(state);
+  if (state->draw_cmds_failed || (damage && !damage->count))
     return false;
 
   const struct lf_render_implementation_t *render = &state->render_impl;
@@ -2124,7 +2378,7 @@ bool lf_end(struct lf_state_t *state) {
     render->clear_color(context, state->clear_color);
 
   if (state->frame_valid)
-    _lf_draw_dispatch(state, unbounded_root);
+    _lf_draw_dispatch(state);
 
   render->end_render(context);
   if (!state->frame_valid)
@@ -2133,7 +2387,7 @@ bool lf_end(struct lf_state_t *state) {
   if (state->present)
     state->present(state->present_user_data);
 
-  if (!_lf_remember_frame(state, unbounded_root)) {
+  if (!_lf_remember_frame(state)) {
     LF_ERROR(&state->log, "UI", "cannot save the rendered frame");
     lf_invalidate_frame(state);
   }
@@ -2160,4 +2414,3 @@ bool lf_end(struct lf_state_t *state) {
 
 #endif
 #endif
-
