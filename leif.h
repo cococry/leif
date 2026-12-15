@@ -258,6 +258,8 @@ struct lf_init_options_t {
    */
   double (*animation_clock)(void *user_data);
   void *animation_clock_user_data;
+  /* render every pass without comparing or saving draw commands for damage. */
+  bool disable_damage;
 };
 
 /* initialize the leif library */
@@ -421,14 +423,15 @@ void lf_div(struct lf_state_t *state);
 struct lf_rect_t lf_div_end(struct lf_state_t *state);
 /* Retrieves the damage regions of the current frame.
  * An empty list means nothing changed, whereas NULL means full redraw.
+ * If damage tracking is disabled, every pass requests a full redraw.
  * You can pass this list to your rendering engine which is expected to
  * redraw the resulting regions accordingly. If you are using runara,
  * use rn_set_frame_damage with .enable_damage in rn_init_options_t = true, to
  * pass the regions to runara. */
 const struct lf_damage_t *lf_get_damage_rects(struct lf_state_t *state);
-/* Ends the leif pass and renders only if the queued drawing changed or the
- * last frame was invalidated. Returns true if it rendered anything and false if
- * nothing was rendered.
+/* Ends the leif pass and renders if damage tracking is disabled, the queued
+ * drawing changed, or the last frame was invalidated. Returns true if it
+ * rendered anything and false if nothing was rendered.
  */
 bool lf_end(struct lf_state_t *state);
 
@@ -686,6 +689,7 @@ struct lf_state_t {
   char                     *previous_text;
   size_t                    previous_text_cap;
   bool                      frame_valid;
+  bool                      disable_damage;
 
   struct lf_damage_rect_t damage_rects[LF_MAX_DAMAGE_RECTS];
   struct lf_damage_t      damage;
@@ -2410,6 +2414,7 @@ struct lf_state_t *lf_state_init(struct lf_init_options_t *opts) {
   state->animation_clock = opts ? opts->animation_clock : NULL;
   state->animation_clock_user_data =
       opts ? opts->animation_clock_user_data : NULL;
+  state->disable_damage = opts && opts->disable_damage;
 #ifdef _WIN32
   LARGE_INTEGER frequency;
   if (QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0)
@@ -2860,7 +2865,8 @@ const struct lf_damage_t *lf_get_damage_rects(struct lf_state_t *state) {
   _lf_finish_animations(state);
 
   state->damage = (struct lf_damage_t){.rects = state->damage_rects};
-  state->full_damage = state->draw_cmds_failed || !_lf_calculate_damage(state);
+  state->full_damage = state->disable_damage || state->draw_cmds_failed ||
+                       !_lf_calculate_damage(state);
   state->frame_prepared = true;
   return state->full_damage ? NULL : &state->damage;
 }
@@ -2888,7 +2894,7 @@ bool lf_end(struct lf_state_t *state) {
   if (state->present)
     state->present(state->present_user_data);
 
-  if (!_lf_remember_frame(state)) {
+  if (!state->disable_damage && !_lf_remember_frame(state)) {
     LF_ERROR(&state->log, "UI", "cannot save the rendered frame");
     lf_invalidate_frame(state);
   }

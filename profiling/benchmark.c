@@ -1,0 +1,473 @@
+#define GLFW_INCLUDE_VULKAN
+#define GLFW_EXPOSE_NATIVE_EGL
+#include <GLFW/glfw3.h>
+#include <GLFW/glfw3native.h>
+
+#include "../../src/ui/renderer.h"
+#include "gpu_timer.h"
+#include "messy.h"
+#include "runara/opengl.h"
+
+#include <errno.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#define LEIF_IMPLEMENTATION
+#include "leif.h"
+
+#define FONT_PATH "../../vendor/runara/examples/IosevkaNerdFont-Regular.ttf"
+
+struct options_t {
+  bool     vulkan;
+  unsigned frames, warmup;
+};
+
+struct results_t {
+  unsigned            rendered, partial;
+  uint32_t            width, height;
+  uint64_t            cpu_ns, pixels;
+  double              wall_ms;
+  struct gpu_result_t gpu;
+};
+
+struct scene_t {
+  struct lf_state_t *leif;
+  struct renderer_t  renderer;
+  double             animation_time;
+  bool               draw_failed;
+};
+
+static bool _parse_count(const char *arg, unsigned minimum, unsigned *out);
+static bool _parse_options(int argc, char **argv, struct options_t *out);
+static void _glfw_error(int code, const char *description);
+static GLFWwindow        *_create_window(bool vulkan);
+static const char *const *_vk_extensions(void *user, uint32_t *count);
+static VkResult           _vk_surface(void *user, VkInstance instance,
+                                      VkSurfaceKHR *surface);
+static void _framebuffer_size(void *user, uint32_t *width, uint32_t *height);
+static void _swap_gl(void *user);
+static rn_result_t _present_gl(void *user, uint32_t width, uint32_t height,
+                               const struct rn_damage_t *damage);
+static double      _animation_clock(void *user);
+static void        _rounded_rect(void *user, float x, float y, float width,
+                                 float height, float radius, uint32_t color);
+static bool        _initialize_scene(struct scene_t *scene, GLFWwindow *window,
+                                     bool vulkan, bool damaged);
+static bool _submit_damage(struct lf_state_t *leif, struct rn_state_t *runara);
+static bool _frame(struct scene_t *scene, unsigned frame, bool damaged,
+                   bool *rendered);
+static uint64_t _thread_cpu_ns(void);
+static bool     _run(const struct options_t *options, bool damaged,
+                     struct results_t *results);
+static void     _print_mode(const char *name, const struct results_t *results,
+                            unsigned frames);
+static void _print_comparison(const char *name, double damaged, double full);
+
+static bool _parse_count(const char *arg, unsigned minimum, unsigned *out) {
+  if (*arg < '0' || *arg > '9')
+    return false;
+
+  char *end;
+  errno = 0;
+  unsigned long value = strtoul(arg, &end, 10);
+  if (errno || *end || value < minimum || value > 10000)
+    return false;
+
+  *out = (unsigned)value;
+  return true;
+}
+
+static bool _parse_options(int argc, char **argv, struct options_t *out) {
+  *out = (struct options_t){.frames = 600, .warmup = 120};
+  for (int i = 1; i < argc; i += 2) {
+    if (i + 1 == argc)
+      return false;
+
+    const char *value = argv[i + 1];
+    if (strcmp(argv[i], "-renderer") == 0) {
+      if (strcmp(value, "gl") != 0 && strcmp(value, "vk") != 0)
+        return false;
+
+      out->vulkan = strcmp(value, "vk") == 0;
+    } else if (strcmp(argv[i], "--frames") == 0) {
+      if (!_parse_count(value, 1, &out->frames))
+        return false;
+    } else if (strcmp(argv[i], "--warmup") == 0) {
+      if (!_parse_count(value, 0, &out->warmup))
+        return false;
+    } else {
+      return false;
+    }
+  }
+
+  return true;
+}
+
+static void _glfw_error(int code, const char *description) {
+  fprintf(stderr, "GLFW error %d: %s\n", code, description);
+}
+
+static GLFWwindow *_create_window(bool vulkan) {
+  glfwDefaultWindowHints();
+  glfwWindowHint(GLFW_RESIZABLE, GLFW_FALSE);
+  if (vulkan) {
+    glfwWindowHint(GLFW_CLIENT_API, GLFW_NO_API);
+  } else {
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+    glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+    glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+    glfwWindowHint(GLFW_STENCIL_BITS, 8);
+    glfwWindowHint(GLFW_CONTEXT_CREATION_API, GLFW_EGL_CONTEXT_API);
+  }
+
+  GLFWwindow *window =
+      glfwCreateWindow(1280, 720, "Leif profiling", NULL, NULL);
+  if (!window && !vulkan) {
+    glfwWindowHint(GLFW_CONTEXT_CREATION_API, GLFW_NATIVE_CONTEXT_API);
+    window = glfwCreateWindow(1280, 720, "Leif profiling", NULL, NULL);
+  }
+
+  if (window && !vulkan) {
+    glfwMakeContextCurrent(window);
+    glfwSwapInterval(0);
+  }
+
+  return window;
+}
+
+static const char *const *_vk_extensions(void *user, uint32_t *count) {
+  (void)user;
+  return glfwGetRequiredInstanceExtensions(count);
+}
+
+static VkResult _vk_surface(void *user, VkInstance instance,
+                            VkSurfaceKHR *surface) {
+  return glfwCreateWindowSurface(instance, user, NULL, surface);
+}
+
+static void _framebuffer_size(void *user, uint32_t *width, uint32_t *height) {
+  int w, h;
+  glfwGetFramebufferSize(user, &w, &h);
+  *width = w > 0 ? (uint32_t)w : 0;
+  *height = h > 0 ? (uint32_t)h : 0;
+}
+
+static void _swap_gl(void *user) {
+  gpu_gl_end_query();
+  glfwSwapBuffers(user);
+}
+
+static rn_result_t _present_gl(void *user, uint32_t width, uint32_t height,
+                               const struct rn_damage_t *damage) {
+  (void)width;
+  (void)height;
+  (void)damage;
+  _swap_gl(user);
+  return RN_OK;
+}
+
+static double _animation_clock(void *user) {
+  return ((struct scene_t *)user)->animation_time;
+}
+
+static void _rounded_rect(void *user, float x, float y, float width,
+                          float height, float radius, uint32_t color) {
+  struct scene_t *scene = user;
+  rn_result_t     result = renderer_rounded_rect(
+      &scene->renderer, (struct rn_rect_t){x, y, width, height}, radius, color);
+  if (result != RN_OK)
+    scene->draw_failed = true;
+}
+
+static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
+                              bool vulkan, bool damaged) {
+  const struct rn_vk_init_options_t vk = {
+      .mode = RN_VK_TARGET_MANAGED,
+      .user = window,
+      .instance_extensions = _vk_extensions,
+      .shader_fragment_dedicated_spirv = renderer_vulkan_fragment_shaders(),
+  };
+  const struct rn_init_options_t runara = {
+      .render_backend =
+          vulkan ? RN_RENDER_BACKEND_VULKAN : RN_RENDER_BACKEND_OPENGL,
+      .enable_damage = damaged,
+      .gl_load_proc = vulkan ? NULL : gpu_gl_load_proc,
+      .vk_options = vulkan ? &vk : NULL,
+      .shader_fragment_dedicated_src =
+          vulkan ? NULL : renderer_fragment_shader(RN_RENDER_BACKEND_OPENGL),
+  };
+  struct lf_init_options_t leif_options = {
+      .runara_options = &runara,
+      .render_impl = {.render_rounded_rect = _rounded_rect},
+      .render_state = scene,
+      .present = !vulkan && !damaged ? _swap_gl : NULL,
+      .present_user_data = window,
+      .animation_clock = _animation_clock,
+      .animation_clock_user_data = scene,
+      .disable_damage = !damaged,
+  };
+  scene->leif = lf_state_init(&leif_options);
+  if (!scene->leif)
+    return false;
+
+  struct rn_state_t         *rn = lf_runara_state(scene->leif);
+  struct rn_damage_target_t *target = NULL;
+  rn_result_t                result = RN_OK;
+  if (vulkan) {
+    const struct rn_vk_surface_impl_t impl = {
+        .user = window,
+        .create_vk_surface = _vk_surface,
+        .framebuffer_size = _framebuffer_size,
+        .disable_vsync = true,
+        .allow_vsync_fallback = true,
+    };
+    struct rn_vk_managed_surface_t *surface;
+    result = rn_vk_surface_create(rn, &impl, &surface);
+    if (result == RN_OK && damaged)
+      result = rn_damage_target_create(rn, NULL, &target);
+  } else if (damaged) {
+    result = RN_ERROR_BACKEND;
+    if (glfwGetWindowAttrib(window, GLFW_CONTEXT_CREATION_API) ==
+        GLFW_EGL_CONTEXT_API)
+      result = rn_gl_egl_damage_target_create(
+          rn, glfwGetEGLDisplay(), glfwGetEGLSurface(window), &target);
+
+    if (result != RN_OK) {
+      const struct rn_present_impl_t present = {
+          .user = window,
+          .present = _present_gl,
+      };
+      result = rn_damage_target_create(rn, &present, &target);
+    }
+  }
+
+  if (result == RN_OK && damaged)
+    result = rn_damage_target_set(rn, target);
+
+  if (result == RN_OK)
+    result = renderer_init(&scene->renderer, rn);
+
+  if (result != RN_OK) {
+    fprintf(stderr, "Renderer initialization failed: %s\n",
+            rn_result_to_str(result));
+    return false;
+  }
+
+  void *font = lf_font_load(scene->leif, FONT_PATH, 16, 0);
+  if (!font) {
+    fprintf(stderr, "Could not load %s\n", FONT_PATH);
+    return false;
+  }
+
+  lf_use_font(scene->leif, font);
+  lf_set_clear_color(scene->leif, UINT32_C(0x161b24ff));
+  return true;
+}
+
+static bool _submit_damage(struct lf_state_t *leif, struct rn_state_t *runara) {
+  const struct lf_damage_t *damage = lf_get_damage_rects(leif);
+  struct rn_damage_rect_t   rects[LF_MAX_DAMAGE_RECTS];
+  struct rn_damage_t        frame_damage = {.rects = rects};
+  if (damage) {
+    frame_damage.count = damage->count;
+    for (size_t i = 0; i < damage->count; i++) {
+      const struct lf_damage_rect_t *rect = &damage->rects[i];
+      rects[i] = (struct rn_damage_rect_t){rect->x, rect->y, rect->width,
+                                           rect->height};
+    }
+  }
+
+  return rn_set_frame_damage(runara, damage ? &frame_damage : NULL) == RN_OK;
+}
+
+static bool _frame(struct scene_t *scene, unsigned frame, bool damaged,
+                   bool *rendered) {
+  struct lf_state_t *leif = scene->leif;
+  struct rn_state_t *rn = lf_runara_state(leif);
+  scene->animation_time = (double)frame / 60.0;
+  messy_scene(leif, frame);
+  if (damaged && !_submit_damage(leif, rn))
+    return false;
+
+  *rendered = lf_end(leif);
+  if (scene->draw_failed || leif->draw_cmds_failed ||
+      (*rendered && !leif->frame_valid))
+    return false;
+
+  if (damaged) {
+    if (*rendered && rn_frame_skipped(rn)) {
+      lf_invalidate_frame(leif);
+      *rendered = false;
+    }
+
+    return rn_set_frame_damage(rn, NULL) == RN_OK;
+  }
+
+  return *rendered;
+}
+
+static uint64_t _thread_cpu_ns(void) {
+  struct timespec time;
+  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) != 0) {
+    perror("CLOCK_THREAD_CPUTIME_ID");
+    exit(EXIT_FAILURE);
+  }
+
+  return (uint64_t)time.tv_sec * UINT64_C(1000000000) + (uint64_t)time.tv_nsec;
+}
+
+static bool _run(const struct options_t *options, bool damaged,
+                 struct results_t *results) {
+  const char *mode = damaged ? "Damaged" : "Full redraw";
+  fprintf(stderr, "%s run (%u warmup, %u measured)\n", mode, options->warmup,
+          options->frames);
+  GLFWwindow *window = _create_window(options->vulkan);
+  if (!window)
+    return false;
+
+  struct scene_t scene = {0};
+  bool ok = _initialize_scene(&scene, window, options->vulkan, damaged);
+  if (ok) {
+    _framebuffer_size(window, &results->width, &results->height);
+    ok = results->width && results->height;
+  }
+
+  if (ok) {
+    lf_resize_canvas(scene.leif, results->width, results->height);
+    struct rn_state_t *rn = lf_runara_state(scene.leif);
+    gpu_timer_init(rn, options->vulkan, options->frames);
+
+    for (unsigned i = 0; i < options->warmup + options->frames; i++) {
+      glfwPollEvents();
+      uint32_t width, height;
+      _framebuffer_size(window, &width, &height);
+      if (glfwWindowShouldClose(window) || width != results->width ||
+          height != results->height) {
+        fputs("Window closed or framebuffer size changed during measurement\n",
+              stderr);
+        ok = false;
+        break;
+      }
+
+      bool rendered;
+      if (i < options->warmup) {
+        ok = _frame(&scene, i, damaged, &rendered);
+        if (!ok)
+          break;
+
+        continue;
+      }
+
+      gpu_timer_begin(i - options->warmup);
+      double   wall_start = glfwGetTime();
+      uint64_t cpu_start = _thread_cpu_ns();
+      ok = _frame(&scene, i, damaged, &rendered);
+      results->cpu_ns += _thread_cpu_ns() - cpu_start;
+      results->wall_ms += 1000.0 * (glfwGetTime() - wall_start);
+      gpu_timer_end();
+
+      if (!ok)
+        break;
+
+      if (rendered) {
+        results->rendered++;
+        uint64_t                pixels = 0;
+        struct rn_damage_rect_t rect;
+        for (size_t j = 0; rn_get_frame_damage_rect(rn, j, &rect); j++)
+          pixels += (uint64_t)rect.width * rect.height;
+
+        results->pixels += pixels;
+        if (pixels < (uint64_t)width * height)
+          results->partial++;
+      }
+    }
+
+    results->gpu = gpu_timer_collect(results->rendered);
+  }
+
+  if (!ok)
+    fprintf(stderr, "%s benchmark run failed\n", mode);
+
+  renderer_fini(&scene.renderer);
+  lf_state_fini(scene.leif);
+  glfwDestroyWindow(window);
+  return ok;
+}
+
+static void _print_mode(const char *name, const struct results_t *results,
+                        unsigned frames) {
+  double cpu_ms = (double)results->cpu_ns / 1e6;
+  double area = (double)results->width * results->height * frames;
+  printf("\n%s\n"
+         "  CPU thread     %10.3f ms total  %9.3f ms/frame\n"
+         "  Frame wall     %10.3f ms total  %9.3f ms/frame\n",
+         name, cpu_ms, cpu_ms / frames, results->wall_ms,
+         results->wall_ms / frames);
+  if (results->gpu.available) {
+    double gpu_ms = results->gpu.total_ns / 1e6;
+    printf(
+        "  GPU render     %10.3f ms total  %9.3f ms/frame (%u frames timed)\n",
+        gpu_ms, gpu_ms / frames, results->gpu.samples);
+  } else {
+    puts("  GPU render      unavailable (incomplete or unsupported timer "
+         "queries)");
+  }
+
+  printf("  Redraws        %u full, %u partial, %u skipped\n"
+         "  Redrawn area   %5.1f%% of framebuffer pixels across all frames\n",
+         results->rendered - results->partial, results->partial,
+         frames - results->rendered, 100.0 * (double)results->pixels / area);
+}
+
+static void _print_comparison(const char *name, double damaged, double full) {
+  printf("  %-12s  %+10.3f ms", name, damaged - full);
+  if (full > 0)
+    printf("  (%+.1f%%)", 100.0 * (damaged / full - 1.0));
+
+  putchar('\n');
+}
+
+int main(int argc, char **argv) {
+  struct options_t options;
+  if (!_parse_options(argc, argv, &options)) {
+    fprintf(stderr,
+            "Usage: %s [-renderer gl|vk] [--frames 1-10000] "
+            "[--warmup 0-10000]\n",
+            argv[0]);
+    return 2;
+  }
+
+  glfwSetErrorCallback(_glfw_error);
+  if (!glfwInit())
+    return 1;
+
+  struct results_t damaged = {0}, full = {0};
+  bool ok = _run(&options, true, &damaged) && _run(&options, false, &full);
+  glfwTerminate();
+  if (!ok)
+    return 1;
+
+  if (damaged.width != full.width || damaged.height != full.height) {
+    fputs("Framebuffer dimensions differed between the two runs\n", stderr);
+    return 1;
+  }
+
+  printf("Messy scene (%s, %ux%u, %u measured frames per mode)\n",
+         options.vulkan ? "Vulkan" : "OpenGL", full.width, full.height,
+         options.frames);
+  _print_mode("Damaged", &damaged, options.frames);
+  _print_mode("Full redraw", &full, options.frames);
+  printf("\nDamaged minus full redraw (negative means lower time)\n");
+  _print_comparison("CPU thread", (double)damaged.cpu_ns / 1e6,
+                    (double)full.cpu_ns / 1e6);
+  _print_comparison("Frame wall", damaged.wall_ms, full.wall_ms);
+  if (damaged.gpu.available && full.gpu.available)
+    _print_comparison("GPU render", damaged.gpu.total_ns / 1e6,
+                      full.gpu.total_ns / 1e6);
+  else
+    puts("  GPU render    unavailable");
+
+  return 0;
+}
