@@ -139,6 +139,19 @@ struct lf_render_implementation_t {
   void (*clear_color)(void *ext_state, uint32_t color);
 };
 
+/* an easing function that can be used to interpolate values for an animation.
+ * easing receives progress in [0, 1] and returns the interpolation factor.
+ */
+typedef float (*lf_animation_func_t)(float progress);
+
+/* linear easing function, pass as animation_func in element style */
+float lf_animate_linear(float progress);
+/* quadratic ease out easing function, pass as animation_func in element style
+ */
+float lf_animate_quadratic_ease_out(float progress);
+/* cubic ease out easing function, pass as animation_func in element style */
+float lf_animate_cubic_ease_out(float progress);
+
 struct lf_style_t {
   float margin_left, margin_right, margin_top, margin_bottom, padding_left,
       padding_right, padding_top, padding_bottom;
@@ -152,6 +165,15 @@ struct lf_style_t {
    * unset.
    */
   float fixed_size, fixed_size_percent;
+  bool  animated;
+  /* in seconds. default is 0.15 */
+  float animation_time;
+  /* easing function for animations. default is cubic ease-out */
+  lf_animation_func_t animation_func;
+  /* optional stable identity for animated text/divs or buttons without an id.
+   * zero identifies the element by its submission position and kind.
+   */
+  lf_id_t animation_id;
 };
 
 struct lf_interaction_t {
@@ -217,13 +239,19 @@ struct lf_init_options_t {
   void                             *render_state;
 
 #if LEIF_RUNARA_ENABLED
-  /* leif owns the runara renderer and text state created from these options. */
+  /* leif owns the runara renderer and text state created from these optio<ns.
+   */
   const struct rn_init_options_t *runara_options;
 #endif
 
   /* optional presentation for a renderer whose host owns buffer swapping. */
   void (*present)(void *user_data);
   void *present_user_data;
+  /* optional monotonic clock in seconds. defaults to the platform clock.
+   * useful when the host already supplies time or for deterministic playback.
+   */
+  double (*animation_clock)(void *user_data);
+  void *animation_clock_user_data;
 };
 
 /* initialize the leif library */
@@ -257,7 +285,11 @@ void lf_mouse_button_event(struct lf_state_t *state, uint8_t button,
  * when the host suspends ui passes while minimized.
  */
 void lf_cancel_mouse_input(struct lf_state_t *state);
-/* consumes a pending update request for a follow-up pass */
+/* consumes a pending update request for a follow-up pass. active animations
+ * leave a request at frame end even when no damage was produced this frame.
+ * blocking hosts should wait until their next refresh, then submit another
+ * pass. polling hosts may keep submitting their regular passes.
+ */
 bool lf_take_update_request(struct lf_state_t *state);
 /* loads a font face at the given pixel size. index zero is the default face.
  * runara font handles belong to the state and stay valid until teardown.
@@ -318,6 +350,13 @@ static inline float _lf_style_padding_y(struct lf_style_t *style, float value) {
 #define LF_STYLE_SET(field, style, value)     LF_STYLE_SET_##field(style, value)
 #define LF_STYLE_SET_color(style, value)      ((style)->color = (value))
 #define LF_STYLE_SET_text_color(style, value) ((style)->text_color = (value))
+#define LF_STYLE_SET_animated(style, value)   ((style)->animated = (value))
+#define LF_STYLE_SET_animation_func(style, value)                              \
+  ((style)->animation_func = (value))
+#define LF_STYLE_SET_animation_time(style, value)                              \
+  ((style)->animation_time = (value))
+#define LF_STYLE_SET_animation_id(style, value)                                \
+  ((style)->animation_id = (value))
 #define LF_STYLE_SET_direction(style, value)  ((style)->direction = (value))
 #define LF_STYLE_SET_sizing(style, value)     ((style)->sizing = (value))
 #define LF_STYLE_SET_fixed_size(style, value) ((style)->fixed_size = (value))
@@ -380,7 +419,7 @@ struct lf_rect_t lf_div_end(struct lf_state_t *state);
  * compares commands and their clips against the last rendered frame, covering
  * both old and new painted bounds. overlapping regions are merged. a long list
  * is collapsed to a bounding rectangle to keep storage bounded. the returned
- * storage belongs to Leif until the next pass.
+ * storage belongs to leif until the next pass.
  */
 const struct lf_damage_t *lf_get_damage_rects(struct lf_state_t *state);
 /* ends the leif pass and renders only if the queued drawing changed or the
@@ -433,6 +472,20 @@ typedef wchar_t lf_log_path_char_t;
 #define LF_LOG_PATH_TIME   wcsftime
 #else
 #include <unistd.h>
+#ifdef __APPLE__
+#include <mach/mach_time.h>
+#elif defined(__linux__) && !defined(CLOCK_MONOTONIC)
+/* Linux's clock id is part of its ABI even when strict libc modes hide it. */
+#define LF_CLOCK_MONOTONIC 1
+#if defined(__GLIBC__) && defined(__USE_TIME_BITS64) && __TIMESIZE == 32
+extern int __REDIRECT_NTH(clock_gettime, (int clock_id, struct timespec *time),
+                          __clock_gettime64);
+#else
+int clock_gettime(int clock_id, struct timespec *time);
+#endif
+#else
+#define LF_CLOCK_MONOTONIC CLOCK_MONOTONIC
+#endif
 
 /* strict compiler modes can hide these declarations in libc headers. */
 #if !defined(_POSIX_C_SOURCE) || _POSIX_C_SOURCE < 199506L
@@ -567,6 +620,22 @@ struct lf_mouse_edges_t {
   bool                 pressed, released;
 };
 
+enum lf_animation_kind_t {
+  LF_ANIMATION_ROOT,
+  LF_ANIMATION_DIV,
+  LF_ANIMATION_TEXT,
+  LF_ANIMATION_BUTTON,
+};
+
+struct lf_animation_t {
+  struct lf_element_id_t   id;
+  enum lf_animation_kind_t kind;
+  uint64_t                 seen;
+  struct lf_style_t        from, target;
+  double                   started;
+  bool                     active;
+};
+
 struct lf_state_t {
   struct lf_log_t                   log;
   struct lf_render_implementation_t render_impl;
@@ -578,6 +647,15 @@ struct lf_state_t {
   size_t                  next_element_ordinal;
   bool                    active_element_seen;
   bool                    update_requested;
+
+  struct lf_animation_t *animations;
+  size_t animation_count, animation_capacity, animation_seen_count,
+      next_animation_ordinal;
+  uint64_t animation_frame;
+  double   animation_now, clock_scale;
+  bool     animation_clock_read, animation_clock_started, animations_running;
+  double (*animation_clock)(void *user_data);
+  void *animation_clock_user_data;
 
   void    *current_font;
   uint32_t canvas_width, canvas_height;
@@ -864,12 +942,340 @@ static void _lf_log_close(struct lf_log_t *log) {
     LF_ERROR(log, "LOG", "cannot close the log file: %s", strerror(errno));
 }
 
-static const struct lf_style_t _lf_default_style = {.text_color = LF_BLACK};
+static const struct lf_style_t _lf_default_style = {
+    .text_color = LF_BLACK,
+    .animation_time = 0.15f,
+    .animation_func = lf_animate_cubic_ease_out,
+};
 
 static struct lf_style_t _lf_take_next_style(struct lf_state_t *state) {
   struct lf_style_t style = state->next_style;
   state->next_style = _lf_default_style;
   return style;
+}
+
+static double _lf_animation_time(struct lf_state_t *state) {
+  if (state->animation_clock_read)
+    return state->animation_now;
+
+  double now = NAN;
+  if (state->animation_clock) {
+    now = state->animation_clock(state->animation_clock_user_data);
+  } else {
+#ifdef _WIN32
+    LARGE_INTEGER counter;
+    if (state->clock_scale > 0 && QueryPerformanceCounter(&counter))
+      now = (double)counter.QuadPart * state->clock_scale;
+#elif defined(__APPLE__)
+    if (state->clock_scale > 0)
+      now = (double)mach_absolute_time() * state->clock_scale;
+#else
+    struct timespec time;
+    if (clock_gettime(LF_CLOCK_MONOTONIC, &time) == 0)
+      now = (double)time.tv_sec + (double)time.tv_nsec * 1e-9;
+#endif
+  }
+
+  if (isfinite(now)) {
+    if (state->animation_clock_started && now < state->animation_now)
+      now = state->animation_now;
+
+    state->animation_clock_started = true;
+  }
+
+  state->animation_clock_read = true;
+  state->animation_now = now;
+  return now;
+}
+
+static size_t _lf_animation_hash(struct lf_element_id_t   id,
+                                 enum lf_animation_kind_t kind) {
+  uint64_t hash = id.key ^
+                  ((uint64_t)id.ordinal * UINT64_C(0x9e3779b97f4a7c15)) ^
+                  ((uint64_t)kind * UINT64_C(0xbf58476d1ce4e5b9));
+  hash = (hash ^ (hash >> 30)) * UINT64_C(0xbf58476d1ce4e5b9);
+  hash = (hash ^ (hash >> 27)) * UINT64_C(0x94d049bb133111eb);
+  return (size_t)(hash ^ (hash >> 31));
+}
+
+static struct lf_animation_t *
+_lf_animation_slot(struct lf_animation_t *table, size_t capacity,
+                   struct lf_element_id_t id, enum lf_animation_kind_t kind) {
+  if (!capacity)
+    return NULL;
+
+  size_t index = _lf_animation_hash(id, kind) & (capacity - 1);
+  while (table[index].seen &&
+         (table[index].id.key != id.key ||
+          table[index].id.ordinal != id.ordinal || table[index].kind != kind)) {
+    index = (index + 1) & (capacity - 1);
+  }
+
+  return &table[index];
+}
+
+static bool _lf_animation_reserve(struct lf_state_t *state) {
+  if (state->animation_count < state->animation_capacity / 2)
+    return true;
+
+  size_t max_capacity = SIZE_MAX / sizeof(*state->animations);
+  if (state->animation_capacity > max_capacity / 2)
+    return false;
+
+  size_t capacity =
+      state->animation_capacity ? state->animation_capacity * 2 : 8;
+  struct lf_animation_t *table = calloc(capacity, sizeof(*table));
+  if (!table)
+    return false;
+
+  for (size_t i = 0; i < state->animation_capacity; i++) {
+    const struct lf_animation_t *entry = &state->animations[i];
+    if (entry->seen)
+      *_lf_animation_slot(table, capacity, entry->id, entry->kind) = *entry;
+  }
+
+  free(state->animations);
+  state->animations = table;
+  state->animation_capacity = capacity;
+  return true;
+}
+
+static void _lf_animation_remove(struct lf_state_t *state, size_t index) {
+  size_t mask = state->animation_capacity - 1;
+  size_t hole = index, next = (index + 1) & mask;
+  while (state->animations[next].seen) {
+    const struct lf_animation_t *entry = &state->animations[next];
+    size_t home = _lf_animation_hash(entry->id, entry->kind) & mask;
+    if (((next - home) & mask) >= ((next - hole) & mask)) {
+      state->animations[hole] = *entry;
+      hole = next;
+    }
+
+    next = (next + 1) & mask;
+  }
+
+  state->animations[hole] = (struct lf_animation_t){0};
+  state->animation_count--;
+}
+
+static struct lf_element_id_t
+_lf_animation_identity(struct lf_state_t *state, const struct lf_style_t *style,
+                       lf_id_t explicit_id) {
+  size_t  ordinal = state->next_animation_ordinal++;
+  lf_id_t key = explicit_id ? explicit_id : style->animation_id;
+  return (struct lf_element_id_t){key, key ? 0 : ordinal};
+}
+
+static bool _lf_animation_float_diff(float a, float b) {
+  return isfinite(a) && isfinite(b) && a != b;
+}
+
+static bool _lf_animation_diff(const struct lf_style_t *a,
+                               const struct lf_style_t *b) {
+  return a->color != b->color || a->text_color != b->text_color ||
+         _lf_animation_float_diff(a->margin_left, b->margin_left) ||
+         _lf_animation_float_diff(a->margin_right, b->margin_right) ||
+         _lf_animation_float_diff(a->margin_top, b->margin_top) ||
+         _lf_animation_float_diff(a->margin_bottom, b->margin_bottom) ||
+         _lf_animation_float_diff(a->padding_left, b->padding_left) ||
+         _lf_animation_float_diff(a->padding_right, b->padding_right) ||
+         _lf_animation_float_diff(a->padding_top, b->padding_top) ||
+         _lf_animation_float_diff(a->padding_bottom, b->padding_bottom) ||
+         (a->fixed_size > 0 && b->fixed_size > 0 &&
+          _lf_animation_float_diff(a->fixed_size, b->fixed_size)) ||
+         (a->fixed_size_percent > 0 && b->fixed_size_percent > 0 &&
+          _lf_animation_float_diff(a->fixed_size_percent,
+                                   b->fixed_size_percent));
+}
+
+static bool _lf_animation_target_matches(const struct lf_style_t *a,
+                                         const struct lf_style_t *b) {
+  return a->color == b->color && a->text_color == b->text_color &&
+         a->margin_left == b->margin_left &&
+         a->margin_right == b->margin_right && a->margin_top == b->margin_top &&
+         a->margin_bottom == b->margin_bottom &&
+         a->padding_left == b->padding_left &&
+         a->padding_right == b->padding_right &&
+         a->padding_top == b->padding_top &&
+         a->padding_bottom == b->padding_bottom &&
+         a->fixed_size == b->fixed_size &&
+         a->fixed_size_percent == b->fixed_size_percent &&
+         a->direction == b->direction && a->sizing == b->sizing &&
+         a->animation_time == b->animation_time &&
+         a->animation_func == b->animation_func;
+}
+
+static float _lf_animation_lerp(float a, float b, float factor) {
+  if (!isfinite(a) || !isfinite(b))
+    return b;
+
+  float value = a + (b - a) * factor;
+  return isfinite(value) ? value : b;
+}
+
+static uint32_t _lf_animation_color(uint32_t a, uint32_t b, float factor) {
+  uint32_t color = 0;
+  for (unsigned shift = 0; shift < 32; shift += 8) {
+    float channel = _lf_animation_lerp((float)((a >> shift) & 0xff),
+                                       (float)((b >> shift) & 0xff), factor);
+    channel = fmaxf(0, fminf(255, channel));
+    color |= (uint32_t)(channel + 0.5f) << shift;
+  }
+
+  return color;
+}
+
+static struct lf_style_t _lf_animation_sample(struct lf_animation_t *entry,
+                                              double                 now) {
+  if (!entry->active)
+    return entry->target;
+
+  double elapsed = now - entry->started;
+  if (!isfinite(now) || elapsed >= entry->target.animation_time) {
+    entry->active = false;
+    return entry->target;
+  }
+
+  float progress =
+      elapsed > 0 ? (float)(elapsed / entry->target.animation_time) : 0;
+  float factor = progress > 0 ? entry->target.animation_func(progress) : 0;
+  if (!isfinite(factor))
+    factor = progress;
+
+  const struct lf_style_t *from = &entry->from, *to = &entry->target;
+  struct lf_style_t        style = *to;
+  style.color = _lf_animation_color(from->color, to->color, factor);
+  style.text_color =
+      _lf_animation_color(from->text_color, to->text_color, factor);
+  style.margin_left =
+      _lf_animation_lerp(from->margin_left, to->margin_left, factor);
+  style.margin_right =
+      _lf_animation_lerp(from->margin_right, to->margin_right, factor);
+  style.margin_top =
+      _lf_animation_lerp(from->margin_top, to->margin_top, factor);
+  style.margin_bottom =
+      _lf_animation_lerp(from->margin_bottom, to->margin_bottom, factor);
+  style.padding_left =
+      _lf_animation_lerp(from->padding_left, to->padding_left, factor);
+  style.padding_right =
+      _lf_animation_lerp(from->padding_right, to->padding_right, factor);
+  style.padding_top =
+      _lf_animation_lerp(from->padding_top, to->padding_top, factor);
+  style.padding_bottom =
+      _lf_animation_lerp(from->padding_bottom, to->padding_bottom, factor);
+  if (from->fixed_size > 0 && to->fixed_size > 0)
+    style.fixed_size =
+        _lf_animation_lerp(from->fixed_size, to->fixed_size, factor);
+
+  if (from->fixed_size_percent > 0 && to->fixed_size_percent > 0)
+    style.fixed_size_percent = _lf_animation_lerp(
+        from->fixed_size_percent, to->fixed_size_percent, factor);
+
+  return style;
+}
+
+static struct lf_style_t _lf_animation_preview(struct lf_state_t       *state,
+                                               struct lf_element_id_t   id,
+                                               enum lf_animation_kind_t kind,
+                                               struct lf_style_t        style) {
+  if (!style.animated || !state->animation_count)
+    return style;
+
+  struct lf_animation_t *entry = _lf_animation_slot(
+      state->animations, state->animation_capacity, id, kind);
+  if (!entry->seen)
+    return style;
+
+  return entry->active ? _lf_animation_sample(entry, _lf_animation_time(state))
+                       : entry->target;
+}
+
+static struct lf_style_t _lf_animate_style(struct lf_state_t       *state,
+                                           struct lf_element_id_t   id,
+                                           enum lf_animation_kind_t kind,
+                                           struct lf_style_t        target) {
+  if (!target.animated && !state->animation_count)
+    return target;
+
+  struct lf_animation_t *entry = _lf_animation_slot(
+      state->animations, state->animation_capacity, id, kind);
+  if (!target.animated) {
+    if (entry && entry->seen) {
+      if (entry->seen == state->animation_frame)
+        state->animation_seen_count--;
+
+      _lf_animation_remove(state, (size_t)(entry - state->animations));
+    }
+
+    return target;
+  }
+
+  if (!target.animation_func)
+    target.animation_func = lf_animate_cubic_ease_out;
+
+  if (!isfinite(target.animation_time) || target.animation_time < 0)
+    target.animation_time = 0;
+
+  if (!entry || !entry->seen) {
+    if (!_lf_animation_reserve(state)) {
+      LF_ERROR(&state->log, "ANIMATION", "cannot allocate style animation");
+      return target;
+    }
+
+    entry = _lf_animation_slot(state->animations, state->animation_capacity, id,
+                               kind);
+    *entry = (struct lf_animation_t){.id = id,
+                                     .kind = kind,
+                                     .seen = state->animation_frame,
+                                     .from = target,
+                                     .target = target};
+    state->animation_count++;
+    state->animation_seen_count++;
+    return target;
+  }
+
+  bool changed = !_lf_animation_target_matches(&entry->target, &target);
+  if (!entry->active && !changed) {
+    if (entry->seen != state->animation_frame)
+      state->animation_seen_count++;
+
+    entry->seen = state->animation_frame;
+    return entry->target;
+  }
+
+  double            now = _lf_animation_time(state);
+  struct lf_style_t current = _lf_animation_sample(entry, now);
+  if (changed) {
+    entry->from = current;
+    entry->target = target;
+    entry->started = now;
+    entry->active = isfinite(now) && target.animation_time > 0 &&
+                    _lf_animation_diff(&current, &target);
+    current = _lf_animation_sample(entry, now);
+  }
+
+  if (entry->seen != state->animation_frame)
+    state->animation_seen_count++;
+
+  entry->seen = state->animation_frame;
+  state->animations_running |= entry->active;
+  return current;
+}
+
+static void _lf_finish_animations(struct lf_state_t *state) {
+  if (state->animation_seen_count != state->animation_count) {
+    for (size_t i = 0; i < state->animation_capacity;) {
+      const struct lf_animation_t *entry = &state->animations[i];
+      if (entry->seen && entry->seen != state->animation_frame) {
+        _lf_animation_remove(state, i);
+        continue;
+      }
+
+      i++;
+    }
+  }
+
+  state->update_requested |= state->animations_running;
 }
 
 static lf_id_t _lf_element_key(const char *label) {
@@ -1934,6 +2340,17 @@ static bool _lf_runara_init(struct lf_state_t              *state,
 /*                 PUBLIC FUNCTIONS                */
 /* =============================================== */
 
+float lf_animate_linear(float progress) { return progress; }
+
+float lf_animate_quadratic_ease_out(float progress) {
+  return progress * (2 - progress);
+}
+
+float lf_animate_cubic_ease_out(float progress) {
+  float remaining = 1 - progress;
+  return 1 - remaining * remaining * remaining;
+}
+
 struct lf_state_t *lf_state_init(struct lf_init_options_t *opts) {
   struct lf_log_t log = {0};
   if (opts) {
@@ -1955,6 +2372,19 @@ struct lf_state_t *lf_state_init(struct lf_init_options_t *opts) {
   state->log = log;
   state->next_style = _lf_default_style;
   state->cursor_pos = (struct lf_position_t){NAN, NAN};
+  state->animation_clock = opts ? opts->animation_clock : NULL;
+  state->animation_clock_user_data =
+      opts ? opts->animation_clock_user_data : NULL;
+#ifdef _WIN32
+  LARGE_INTEGER frequency;
+  if (QueryPerformanceFrequency(&frequency) && frequency.QuadPart > 0)
+    state->clock_scale = 1.0 / (double)frequency.QuadPart;
+#elif defined(__APPLE__)
+  mach_timebase_info_data_t timebase;
+  if (mach_timebase_info(&timebase) == KERN_SUCCESS)
+    state->clock_scale = (double)timebase.numer / timebase.denom * 1e-9;
+#endif
+
   LF_INFO(&state->log, "STATE", "allocated Leif state");
 
 #if LEIF_RUNARA_ENABLED
@@ -2004,6 +2434,7 @@ void lf_state_fini(struct lf_state_t *state) {
   free(state->draw_cmds);
   free(state->previous_cmds);
   free(state->previous_text);
+  free(state->animations);
   LF_INFO(&state->log, "STATE", "freeing Leif state");
   _lf_log_close(&state->log);
   free(state);
@@ -2150,11 +2581,15 @@ lf_button_ex(struct lf_state_t *state, const char *label,
   if (!style.color)
     style.color = LF_WHITE;
 
+  struct lf_element_id_t animation_id =
+      _lf_animation_identity(state, &style, options ? options->id : 0);
+  struct lf_style_t hit_style =
+      _lf_animation_preview(state, animation_id, LF_ANIMATION_BUTTON, style);
   void                    *font = state->current_font;
-  struct lf_element_box_t  box = _lf_element_box(state, &style);
+  struct lf_element_box_t  box = _lf_element_box(state, &hit_style);
   struct lf_text_metrics_t text =
       _lf_measure_text(state, label, font, box.wrap_width);
-  struct lf_rect_t        bounds = _lf_element_bounds(box.rect, &style, text);
+  struct lf_rect_t bounds = _lf_element_bounds(box.rect, &hit_style, text);
   struct lf_interaction_t interaction =
       _lf_element_interact(state, &id, label, bounds);
   lf_event_callback_t on_click =
@@ -2201,7 +2636,10 @@ lf_button_ex(struct lf_state_t *state, const char *label,
     state->update_requested = true;
   }
 
-  if (has_callback) {
+  bool animated = style.animated || event.properties.style.animated;
+  event.properties.style = _lf_animate_style(
+      state, animation_id, LF_ANIMATION_BUTTON, event.properties.style);
+  if (has_callback || animated) {
     float wrap_width = box.wrap_width;
     box = _lf_element_box(state, &event.properties.style);
     if (event.properties.text != label || event.properties.font != font ||
@@ -2227,6 +2665,22 @@ void lf_begin(struct lf_state_t *state) {
   state->next_element_ordinal = 1;
   state->active_element_seen = false;
   state->update_requested = false;
+  state->next_animation_ordinal = 1;
+  state->animation_seen_count = 0;
+  state->animation_frame++;
+  if (!state->animation_frame) {
+    if (state->animation_capacity)
+      memset(state->animations, 0,
+             state->animation_capacity * sizeof(*state->animations));
+    state->animation_count = 0;
+    state->animation_frame = 1;
+  }
+
+  state->animation_clock_read = false;
+  if (state->animations_running)
+    _lf_animation_time(state);
+
+  state->animations_running = false;
   state->mouse_edges = state->pending_mouse_edges;
   state->pending_mouse_edges.pressed = false;
   state->pending_mouse_edges.released = false;
@@ -2235,6 +2689,9 @@ void lf_begin(struct lf_state_t *state) {
     state->active_element = (struct lf_element_id_t){0};
 
   struct lf_style_t style = _lf_take_next_style(state);
+  style =
+      _lf_animate_style(state, (struct lf_element_id_t){style.animation_id, 0},
+                        LF_ANIMATION_ROOT, style);
   _lf_layout_open(state,
                   (struct lf_position_t){style.margin_left, style.margin_top},
                   &style);
@@ -2250,10 +2707,13 @@ struct lf_position_t lf_to_screen(const struct lf_state_t *state, float x,
 void lf_text(struct lf_state_t *state, const char *text) {
   assert(state);
 
-  struct lf_style_t style = _lf_take_next_style(state);
+  struct lf_style_t      style = _lf_take_next_style(state);
+  struct lf_element_id_t animation_id =
+      _lf_animation_identity(state, &style, 0);
   if (state->skipped_divs || !text || !*text)
     return;
 
+  style = _lf_animate_style(state, animation_id, LF_ANIMATION_TEXT, style);
   struct lf_layout_t *layout = _lf_layout_current(state);
   float               available = _lf_layout_remaining_width(layout, &style);
   float               wrap_width = _lf_text_wrap_width(
@@ -2292,7 +2752,9 @@ void lf_text(struct lf_state_t *state, const char *text) {
 void lf_div(struct lf_state_t *state) {
   assert(state);
 
-  struct lf_style_t style = _lf_take_next_style(state);
+  struct lf_style_t      style = _lf_take_next_style(state);
+  struct lf_element_id_t animation_id =
+      _lf_animation_identity(state, &style, 0);
   if (state->layout_depth + 1 ==
       sizeof(state->layouts) / sizeof(*state->layouts)) {
     if (state->skipped_divs++ == 0)
@@ -2301,6 +2763,7 @@ void lf_div(struct lf_state_t *state) {
     return;
   }
 
+  style = _lf_animate_style(state, animation_id, LF_ANIMATION_DIV, style);
   struct lf_position_t position =
       _lf_layout_place(_lf_layout_current(state), &style);
   position = lf_to_screen(state, position.x, position.y);
@@ -2357,6 +2820,7 @@ const struct lf_damage_t *lf_get_damage_rects(struct lf_state_t *state) {
 
   _lf_layout_close(state, &state->layouts[0]);
   state->next_style = _lf_default_style;
+  _lf_finish_animations(state);
 
   state->damage = (struct lf_damage_t){.rects = state->damage_rects};
   state->full_damage = state->draw_cmds_failed || !_lf_calculate_damage(state);
@@ -2411,6 +2875,9 @@ bool lf_end(struct lf_state_t *state) {
 #undef LF_LOG_FILE_FORMAT
 #undef LF_LOG_PATH_PRINT
 #undef LF_LOG_PATH_TIME
+#ifdef LF_CLOCK_MONOTONIC
+#undef LF_CLOCK_MONOTONIC
+#endif
 
 #endif
 #endif
