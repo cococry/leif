@@ -5,7 +5,7 @@ cd "$(dirname "$0")"
 case "${1-}" in
   -h|--help)
     printf '%s\n' 'Usage: benchmark.sh [-renderer gl|vk] [--frames N] [--warmup N]' \
-      'Runs a messy scene with damage enabled and then with full redraws to test performance differences between them.' \
+      'Compares the messy scene in Leif with damage enabled, Leif with full redraws, and Nuklear with full redraws.' \
       'Defaults: gl, 600 measured frames, 120 warmup frames per mode.'
     exit 0
     ;;

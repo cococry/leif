@@ -67,11 +67,27 @@ struct results_t {
   struct gpu_result_t gpu;
 };
 
+enum benchmark_mode_t {
+  LEIF_DAMAGED,
+  LEIF_FULL,
+  NUKLEAR_FULL,
+};
+
+static const char *const _mode_names[] = {
+    [LEIF_DAMAGED] = "Leif damaged",
+    [LEIF_FULL] = "Leif full redraw",
+    [NUKLEAR_FULL] = "Nuklear full redraw",
+};
+
 struct scene_t {
-  struct lf_state_t *leif;
-  struct rn_image_t  rounded_marker;
-  double             animation_time;
-  bool               draw_failed;
+  struct lf_state_t      *leif;
+  struct messy_nuklear_t *nuklear;
+  struct rn_state_t      *runara;
+  GLFWwindow             *window;
+  uint32_t                width, height;
+  struct rn_image_t       rounded_marker;
+  double                  animation_time;
+  bool                    draw_failed, vulkan;
 };
 
 static bool _parse_count(const char *arg, unsigned minimum, unsigned *out);
@@ -89,16 +105,20 @@ static double      _animation_clock(void *user);
 static void        _rounded_rect(void *user, float x, float y, float width,
                                  float height, float radius, uint32_t color);
 static bool        _initialize_scene(struct scene_t *scene, GLFWwindow *window,
-                                     bool vulkan, bool damaged);
+                                     bool vulkan, enum benchmark_mode_t mode);
 static bool _submit_damage(struct lf_state_t *leif, struct rn_state_t *runara);
-static bool _frame(struct scene_t *scene, unsigned frame, bool damaged,
-                   bool *rendered);
+static bool _frame(struct scene_t *scene, unsigned frame,
+                   enum benchmark_mode_t mode, bool *rendered);
 static uint64_t _thread_cpu_ns(void);
-static bool     _run(const struct options_t *options, bool damaged,
-                     struct results_t *results);
-static void     _print_mode(const char *name, const struct results_t *results,
-                            unsigned frames);
-static void _print_comparison(const char *name, double damaged, double full);
+static bool _run(const struct options_t *options, enum benchmark_mode_t mode,
+                 struct results_t *results);
+static void _print_mode(const char *name, const struct results_t *results,
+                        unsigned frames);
+static void _print_delta(const char *name, double value, double reference);
+static void _print_comparison(enum benchmark_mode_t   mode,
+                              const struct results_t *value,
+                              enum benchmark_mode_t   baseline,
+                              const struct results_t *reference);
 
 static bool _parse_count(const char *arg, unsigned minimum, unsigned *out) {
   if (*arg < '0' || *arg > '9')
@@ -209,24 +229,23 @@ static double _animation_clock(void *user) {
 
 static void _rounded_rect(void *user, float x, float y, float width,
                           float height, float radius, uint32_t color) {
-  struct scene_t   *scene = user;
-  struct rn_image_t marker = scene->rounded_marker;
-  /* leif has already clamped the radius. the shader reads it from the uv. */
-  marker.uv[0] = marker.uv[2] = radius;
-  marker.uv[1] = marker.uv[3] = radius * radius;
-  const float             scale = 1.0f / 255.0f;
-  const struct rn_color_t tint = {
-      (color >> 24) * scale, ((color >> 16) & 0xff) * scale,
-      ((color >> 8) & 0xff) * scale, (color & 0xff) * scale};
-  rn_result_t result =
-      rn_draw_texture(lf_runara_state(scene->leif), &marker,
-                      (struct rn_rect_t){x, y, width, height}, tint);
+  struct scene_t *scene = user;
+  rn_result_t     result =
+      messy_draw_rect(scene->runara, &scene->rounded_marker,
+                      (struct rn_rect_t){x, y, width, height}, radius, color);
   if (result != RN_OK)
     scene->draw_failed = true;
 }
 
 static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
-                              bool vulkan, bool damaged) {
+                              bool vulkan, enum benchmark_mode_t mode) {
+  bool damaged = mode == LEIF_DAMAGED;
+  scene->window = window;
+  scene->vulkan = vulkan;
+  _framebuffer_size(window, &scene->width, &scene->height);
+  if (!scene->width || !scene->height)
+    return false;
+
   const struct rn_vk_init_options_t vk = {
       .mode = RN_VK_TARGET_MANAGED,
       .user = window,
@@ -240,21 +259,30 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
       .vk_options = vulkan ? &vk : NULL,
       .shader_fragment_dedicated_src = vulkan ? _rounded_vk : _rounded_gl,
   };
-  struct lf_init_options_t leif_options = {
-      .runara_options = &runara,
-      .render_impl = {.render_rounded_rect = _rounded_rect},
-      .render_state = scene,
-      .present = !vulkan && !damaged ? _swap_gl : NULL,
-      .present_user_data = window,
-      .animation_clock = _animation_clock,
-      .animation_clock_user_data = scene,
-      .disable_damage = !damaged,
-  };
-  scene->leif = lf_state_init(&leif_options);
-  if (!scene->leif)
-    return false;
+  if (mode == NUKLEAR_FULL) {
+    scene->runara = rn_state_init(&runara);
+    scene->nuklear = messy_nuklear_init(RUNARA_FONT_PATH);
+    if (!scene->runara || !scene->nuklear)
+      return false;
+  } else {
+    struct lf_init_options_t leif_options = {
+        .runara_options = &runara,
+        .render_impl = {.render_rounded_rect = _rounded_rect},
+        .render_state = scene,
+        .present = !vulkan && !damaged ? _swap_gl : NULL,
+        .present_user_data = window,
+        .animation_clock = _animation_clock,
+        .animation_clock_user_data = scene,
+        .disable_damage = !damaged,
+    };
+    scene->leif = lf_state_init(&leif_options);
+    if (!scene->leif)
+      return false;
 
-  struct rn_state_t         *rn = lf_runara_state(scene->leif);
+    scene->runara = lf_runara_state(scene->leif);
+  }
+
+  struct rn_state_t         *rn = scene->runara;
   struct rn_damage_target_t *target = NULL;
   rn_result_t                result = RN_OK;
   if (vulkan) {
@@ -300,6 +328,14 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
     return false;
   }
 
+  if (mode == NUKLEAR_FULL) {
+    const struct rn_box_u32_t canvas = {.width = scene->width,
+                                        .height = scene->height};
+    rn_canvas_set_bounds(rn, &canvas);
+    return true;
+  }
+
+  lf_resize_canvas(scene->leif, scene->width, scene->height);
   void *font = lf_font_load(scene->leif, RUNARA_FONT_PATH, 16, 0);
   if (!font) {
     fprintf(stderr, "Could not load %s\n", RUNARA_FONT_PATH);
@@ -307,7 +343,7 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
   }
 
   lf_use_font(scene->leif, font);
-  lf_set_clear_color(scene->leif, UINT32_C(0x181818ff));
+  lf_set_clear_color(scene->leif, MESSY_CLEAR_COLOR);
   return true;
 }
 
@@ -327,10 +363,20 @@ static bool _submit_damage(struct lf_state_t *leif, struct rn_state_t *runara) {
   return rn_set_frame_damage(runara, damage ? &frame_damage : NULL) == RN_OK;
 }
 
-static bool _frame(struct scene_t *scene, unsigned frame, bool damaged,
-                   bool *rendered) {
+static bool _frame(struct scene_t *scene, unsigned frame,
+                   enum benchmark_mode_t mode, bool *rendered) {
+  struct rn_state_t *rn = scene->runara;
+  if (mode == NUKLEAR_FULL) {
+    *rendered = messy_nuklear_draw(scene->nuklear, rn, &scene->rounded_marker,
+                                   scene->width, scene->height, frame);
+    if (*rendered && !scene->vulkan)
+      _swap_gl(scene->window);
+
+    return *rendered;
+  }
+
+  bool               damaged = mode == LEIF_DAMAGED;
   struct lf_state_t *leif = scene->leif;
-  struct rn_state_t *rn = lf_runara_state(leif);
   scene->animation_time = (double)frame / 60.0;
   messy_scene(leif, frame);
   if (damaged && !_submit_damage(leif, rn))
@@ -363,25 +409,21 @@ static uint64_t _thread_cpu_ns(void) {
   return (uint64_t)time.tv_sec * UINT64_C(1000000000) + (uint64_t)time.tv_nsec;
 }
 
-static bool _run(const struct options_t *options, bool damaged,
+static bool _run(const struct options_t *options, enum benchmark_mode_t mode,
                  struct results_t *results) {
-  const char *mode = damaged ? "Damaged" : "Full redraw";
-  fprintf(stderr, "%s run (%u warmup, %u measured)\n", mode, options->warmup,
+  const char *name = _mode_names[mode];
+  fprintf(stderr, "%s run (%u warmup, %u measured)\n", name, options->warmup,
           options->frames);
   GLFWwindow *window = _create_window(options->vulkan);
   if (!window)
     return false;
 
   struct scene_t scene = {0};
-  bool ok = _initialize_scene(&scene, window, options->vulkan, damaged);
+  bool           ok = _initialize_scene(&scene, window, options->vulkan, mode);
   if (ok) {
-    _framebuffer_size(window, &results->width, &results->height);
-    ok = results->width && results->height;
-  }
-
-  if (ok) {
-    lf_resize_canvas(scene.leif, results->width, results->height);
-    struct rn_state_t *rn = lf_runara_state(scene.leif);
+    results->width = scene.width;
+    results->height = scene.height;
+    struct rn_state_t *rn = scene.runara;
     gpu_timer_init(rn, options->vulkan, options->frames);
 
     for (unsigned i = 0; i < options->warmup + options->frames; i++) {
@@ -398,7 +440,7 @@ static bool _run(const struct options_t *options, bool damaged,
 
       bool rendered;
       if (i < options->warmup) {
-        ok = _frame(&scene, i, damaged, &rendered);
+        ok = _frame(&scene, i, mode, &rendered);
         if (!ok)
           break;
 
@@ -408,7 +450,7 @@ static bool _run(const struct options_t *options, bool damaged,
       gpu_timer_begin(i - options->warmup);
       double   wall_start = glfwGetTime();
       uint64_t cpu_start = _thread_cpu_ns();
-      ok = _frame(&scene, i, damaged, &rendered);
+      ok = _frame(&scene, i, mode, &rendered);
       results->cpu_ns += _thread_cpu_ns() - cpu_start;
       results->wall_ms += 1000.0 * (glfwGetTime() - wall_start);
       gpu_timer_end();
@@ -418,13 +460,17 @@ static bool _run(const struct options_t *options, bool damaged,
 
       if (rendered) {
         results->rendered++;
-        uint64_t                pixels = 0;
-        struct rn_damage_rect_t rect;
-        for (size_t j = 0; rn_get_frame_damage_rect(rn, j, &rect); j++)
-          pixels += (uint64_t)rect.width * rect.height;
+        uint64_t area = (uint64_t)width * height;
+        uint64_t pixels = area;
+        if (mode == LEIF_DAMAGED) {
+          pixels = 0;
+          struct rn_damage_rect_t rect;
+          for (size_t j = 0; rn_get_frame_damage_rect(rn, j, &rect); j++)
+            pixels += (uint64_t)rect.width * rect.height;
+        }
 
         results->pixels += pixels;
-        if (pixels < (uint64_t)width * height)
+        if (pixels < area)
           results->partial++;
       }
     }
@@ -433,9 +479,16 @@ static bool _run(const struct options_t *options, bool damaged,
   }
 
   if (!ok)
-    fprintf(stderr, "%s benchmark run failed\n", mode);
+    fprintf(stderr, "%s benchmark run failed\n", name);
 
-  lf_state_fini(scene.leif);
+  if (mode == NUKLEAR_FULL) {
+    messy_nuklear_fini(scene.nuklear);
+    if (scene.runara)
+      rn_state_fini(scene.runara);
+  } else {
+    lf_state_fini(scene.leif);
+  }
+
   glfwDestroyWindow(window);
   return ok;
 }
@@ -465,12 +518,28 @@ static void _print_mode(const char *name, const struct results_t *results,
          frames - results->rendered, 100.0 * (double)results->pixels / area);
 }
 
-static void _print_comparison(const char *name, double damaged, double full) {
-  printf("  %-12s  %+10.3f ms", name, damaged - full);
-  if (full > 0)
-    printf("  (%+.1f%%)", 100.0 * (damaged / full - 1.0));
+static void _print_delta(const char *name, double value, double reference) {
+  printf("  %-12s  %+10.3f ms", name, value - reference);
+  if (reference > 0)
+    printf("  (%+.1f%%)", 100.0 * (value / reference - 1.0));
 
   putchar('\n');
+}
+
+static void _print_comparison(enum benchmark_mode_t   mode,
+                              const struct results_t *value,
+                              enum benchmark_mode_t   baseline,
+                              const struct results_t *reference) {
+  printf("\n%s minus %s (negative means lower time)\n", _mode_names[mode],
+         _mode_names[baseline]);
+  _print_delta("CPU thread", (double)value->cpu_ns / 1e6,
+               (double)reference->cpu_ns / 1e6);
+  _print_delta("Frame wall", value->wall_ms, reference->wall_ms);
+  if (value->gpu.available && reference->gpu.available)
+    _print_delta("GPU render", value->gpu.total_ns / 1e6,
+                 reference->gpu.total_ns / 1e6);
+  else
+    puts("  GPU render    unavailable");
 }
 
 int main(int argc, char **argv) {
@@ -487,31 +556,29 @@ int main(int argc, char **argv) {
   if (!glfwInit())
     return 1;
 
-  struct results_t damaged = {0}, full = {0};
-  bool ok = _run(&options, true, &damaged) && _run(&options, false, &full);
+  struct results_t damaged = {0}, full = {0}, nuklear = {0};
+  bool             ok = _run(&options, LEIF_DAMAGED, &damaged) &&
+            _run(&options, LEIF_FULL, &full) &&
+            _run(&options, NUKLEAR_FULL, &nuklear);
   glfwTerminate();
   if (!ok)
     return 1;
 
-  if (damaged.width != full.width || damaged.height != full.height) {
-    fputs("Framebuffer dimensions differed between the two runs\n", stderr);
+  if (damaged.width != full.width || damaged.height != full.height ||
+      nuklear.width != full.width || nuklear.height != full.height) {
+    fputs("Framebuffer dimensions differed between benchmark runs\n", stderr);
     return 1;
   }
 
   printf("Messy scene (%s, %ux%u, %u measured frames per mode)\n",
          options.vulkan ? "Vulkan" : "OpenGL", full.width, full.height,
          options.frames);
-  _print_mode("Damaged", &damaged, options.frames);
-  _print_mode("Full redraw", &full, options.frames);
-  printf("\nDamaged minus full redraw (negative means lower time)\n");
-  _print_comparison("CPU thread", (double)damaged.cpu_ns / 1e6,
-                    (double)full.cpu_ns / 1e6);
-  _print_comparison("Frame wall", damaged.wall_ms, full.wall_ms);
-  if (damaged.gpu.available && full.gpu.available)
-    _print_comparison("GPU render", damaged.gpu.total_ns / 1e6,
-                      full.gpu.total_ns / 1e6);
-  else
-    puts("  GPU render    unavailable");
+  _print_mode(_mode_names[LEIF_DAMAGED], &damaged, options.frames);
+  _print_mode(_mode_names[LEIF_FULL], &full, options.frames);
+  _print_mode(_mode_names[NUKLEAR_FULL], &nuklear, options.frames);
+  _print_comparison(LEIF_DAMAGED, &damaged, LEIF_FULL, &full);
+  _print_comparison(NUKLEAR_FULL, &nuklear, LEIF_FULL, &full);
+  _print_comparison(NUKLEAR_FULL, &nuklear, LEIF_DAMAGED, &damaged);
 
   return 0;
 }

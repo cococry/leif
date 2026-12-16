@@ -11,9 +11,12 @@
 #define RUNARA_VERSION "5.2.0"
 #define RUNARA         CACHE "/runara-" RUNARA_VERSION
 #define RUNARA_BUILD   BUILD "/runara-" RUNARA_VERSION
+#define NUKLEAR_REPO   "https://github.com/Immediate-Mode-UI/Nuklear.git"
+#define NUKLEAR        CACHE "/nuklear-" NUKLEAR_VERSION
 
 static bool _link_flags(Nob_Cmd *cmd);
-static bool _checkout_runara(void);
+static bool _checkout(const char *path, const char *entry, const char *repo,
+                      const char *version, bool submodules);
 static bool _build_runara(void);
 static bool _build_benchmark(void);
 
@@ -47,29 +50,40 @@ static bool _link_flags(Nob_Cmd *cmd) {
   return ok;
 }
 
-static bool _checkout_runara(void) {
-  if (nob_file_exists(RUNARA "/meson.build") == 1)
+static bool _checkout(const char *path, const char *entry, const char *repo,
+                      const char *version, bool submodules) {
+  if (nob_file_exists(entry) == 1)
     return true;
 
-  /* publish the checkout only after git has finished, so a failed clone can
-   * be retried on the next build. */
-  char staging[] = RUNARA ".XXXXXX";
+  /* publish the checkout after git finishes so a failed clone can be retried.
+   */
+  char *staging = nob_temp_sprintf("%s.XXXXXX", path);
   if (!mkdtemp(staging)) {
-    perror("Could not create a temporary Runara checkout");
+    perror("Could not create a temporary dependency checkout");
     return false;
   }
 
   Nob_Cmd cmd = {0};
-  nob_cmd_append(&cmd, "git", "clone", "--depth", "1", "--branch",
-                 RUNARA_VERSION, "--recurse-submodules", RUNARA_REPO, staging);
+  nob_cmd_append(&cmd, "git", "clone", "--depth", "1", "--branch", version);
+  if (submodules)
+    nob_cmd_append(&cmd, "--recurse-submodules");
+
+  nob_cmd_append(&cmd, repo, staging);
   bool ok = nob_cmd_run(&cmd);
-  nob_cmd_free(cmd);
-  if (!ok) {
-    rmdir(staging);
-    return false;
+  if (ok && rename(staging, path) == 0) {
+    nob_cmd_free(cmd);
+    return true;
   }
 
-  return nob_rename(staging, RUNARA);
+  /* another benchmark may have published the same checkout first. */
+  ok = nob_file_exists(entry) == 1;
+  nob_cmd_append(&cmd, "rm", "-rf", "--", staging);
+  nob_cmd_run(&cmd);
+  nob_cmd_free(cmd);
+  if (!ok)
+    nob_log(NOB_ERROR, "Could not check out %s at %s", repo, version);
+
+  return ok;
 }
 
 static bool _build_runara(void) {
@@ -98,15 +112,23 @@ static bool _build_runara(void) {
 
 static bool _build_benchmark(void) {
   const char *runara_lib = RUNARA_BUILD "/librunara.a";
-  if (!_checkout_runara() || !_build_runara())
+  if (!_checkout(RUNARA, RUNARA "/meson.build", RUNARA_REPO, RUNARA_VERSION,
+                 true) ||
+      !_checkout(NUKLEAR, NUKLEAR "/nuklear.h", NUKLEAR_REPO, NUKLEAR_VERSION,
+                 false) ||
+      !_build_runara())
     return false;
 
-  const char *sources[] = {"benchmark.c", "messy.c", "gpu_timer.c"};
+  const char *sources[] = {"benchmark.c", "messy.c", "messy_nuklear.c",
+                           "gpu_timer.c"};
   const char *inputs[] = {
       "nob.c",
+      "nob.h",
       "benchmark.c",
       "messy.c",
       "messy.h",
+      "messy_nuklear.c",
+      NUKLEAR "/nuklear.h",
       "gpu_timer.c",
       "gpu_timer.h",
       "../leif.h",
@@ -125,7 +147,7 @@ static bool _build_benchmark(void) {
   Nob_Cmd     cmd = {0};
   nob_cmd_append(&cmd, cc ? cc : "cc", "-std=c11", "-O3", "-g", "-DNDEBUG",
                  "-Wall", "-Wextra", "-D_POSIX_C_SOURCE=200809L", "-I..");
-  nob_cmd_append(&cmd, "-I" RUNARA "/include",
+  nob_cmd_append(&cmd, "-I" RUNARA "/include", "-isystem", NUKLEAR,
                  "-DRUNARA_FONT_PATH=\"" RUNARA "/examples/"
                  "IosevkaNerdFont-Regular.ttf\"");
 
