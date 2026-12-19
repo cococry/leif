@@ -1,4 +1,4 @@
-<img align="left" style="width:100px" src="https://github.com/cococry/leif/blob/leif-2.0/branding/logo.png" width="100px">
+<img align="left" style="width:100px" src="https://github.com/cococry/leif/blob/main/branding/logo.png" width="100px">
 
 **leif.h is a single-header, high-performance immediate-mode UI framework**
 
