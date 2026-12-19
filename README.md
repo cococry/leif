@@ -1,235 +1,182 @@
-# leif
+<img align="left" style="width:100px" src="https://github.com/cococry/leif/blob/leif-2.0/branding/logo.png" width="100px">
 
-## Highlights
+**leif.h is a single-header, high-performance immediate-mode UI framework**
 
-Leif is UI in C/C++ made easy. The library is designed to be really easy to setup and provide maximal functionality.
-All of that while retaining a concise and readable codebase.
+***TL;DR:*** leif is a single-header library that accumulates UI elements along with input events and produces **packed draw commands** alongside **damaged regions**, [reducing frame-times by up to 50% and GPU times by up to 80%](https://github.com/cococry/leif/tree/leif-2.0#captured-profiling-samples) compared with full composition.      
 
-#### Theming & Styling support
-The library comes with a fully-featured property system where each UI element can be customized
-to your liking. Every visible part of your UI can be configured in no time.
+The library is designed to give embedding applications full control over their event loop, explicitly supporting **both blocking and polling loops**. Write intimidate-mode UI even in a blocking application just as you would in a polling one, and have fun with all that extra battery life. 
 
-#### Exposed Rendering API
-Leif comes with a very performant inhouse batch renderer. The renderers drawing API is fully exposed 
-to the user. This expands the scope of application of the library a lot as you can also utilize it
-for various non-UI components of your project. 
+**Layout, animations, and a comprehensive styling system** all fit naturally together out of the box. All you need to bring is a renderer and, if your application is interactive, an input backend.
 
-#### Exposed State
-The UI state of leif is nearly completly exposed to the user which, with the rendering system, 
-makes it really easy to add new UI components client-side.
+leif also comes with batteries included, if you like. [runara](https://github.com/cococry/runara), a high-performance Vulkan and OpenGL renderer, is fully integrated and enabled by default.    
 
-#### Complete Input-Handling System
-The library contains an input subsystem that can be utilized by the user for various different 
-tasks (eg. is_key_down, is_mouse_button_released, etc.) which makes development a whole lot easier.
+---
 
+## Features
+- Single header C library with libc as its only dependency  
+- Simple, immediate-mode API 
+- Fast, modular layout system
+- Built-in **damage tracking**
+- Comprehensive **styling system**
+- Highly **customizable animations** 
+- Support for **both polling and blocking** event loops
+- Optional, high-performance Vulkan and OpenGL renderer, enabled by default
+- Slim, readable, **bloat-free codebase**
 
-### Dependencies
+## Example using GLFW
 
-| Dependency         |  Reason of Usage    |
-| ----------------|-------------|
-| [glad](https://github.com/Dav1dde/glad) | Loading OpenGL functions |
-| [stb_image](https://github.com/nothings/stb/blob/master/stb_image.h) | Loading image files into memory |
-| [stb_image_resize2](https://github.com/nothings/stb/blob/master/stb_image_resize2.h) | Resizing images |
-| [stb_truetype](https://github.com/nothings/stb/blob/master/stb_truetype.h) | Loading font glyphs from font files |
-| [cglm](https://github.com/recp/cglm) | Linear Algebra Math | 
-| [*GLFW](https://github.com/glfw/glfw) | Handling windowing, input etc. | 
-
-*: This library is an optional library and will be replacable with other libraries
-
-
-## Installation
-
-Installing the library is made very easy by the use of an install script:
-```console
-git clone https://github.com/cococry/leif
-cd leif
-./install.sh
-```
-
-## Usage
-
-Initialize Leif before using and after creating a window with your windowing backend:
 ```c
-lf_init_glfw(displayWidth, displayHeight, glfwWindow);
-```
-
-Within the main loop of your program, call the lf_begin() and lf_end() functions within which you can render UI elements.
-
-#### Simple hello-world application with GLFW for windowing
-```c
+#define _POSIX_C_SOURCE 200809L
 #include <GLFW/glfw3.h>
-#include <leif/leif.h>
 
-int main() {
-  glfwInit();
-  GLFWwindow* window = glfwCreateWindow(800, 600, "Hello", NULL, NULL);
+#define LEIF_IMPLEMENTATION
+#include "../leif.h"
 
-  glfwMakeContextCurrent(window);
+static void *load_gl_proc(const char *name) {
+  union {
+    GLFWglproc proc;
+    void      *pointer;
+  } address = {.proc = glfwGetProcAddress(name)};
+  return address.pointer;
+}
 
-  lf_init_glfw(800, 600, window);
+static void cursor_pos(GLFWwindow *window, double x, double y) {
+  int width, height, fb_width, fb_height;
+  glfwGetWindowSize(window, &width, &height);
+  glfwGetFramebufferSize(window, &fb_width, &fb_height);
+  if (width > 0 && height > 0)
+    lf_cursor_pos_event(glfwGetWindowUserPointer(window),
+                        (float)(x * fb_width / width),
+                        (float)(y * fb_height / height));
+}
 
-  while(!glfwWindowShouldClose(window)) {
-    glClear(GL_COLOR_BUFFER_BIT);
-    glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
-
-    lf_begin();
-
-    lf_text("Hello, Leif!");
-
-    lf_end();
-    glfwSwapBuffers(window);
-    glfwPollEvents();
+static void mouse_button(GLFWwindow *window, int button, int action, int mods) {
+  (void)mods;
+  if (button == GLFW_MOUSE_BUTTON_LEFT) {
+    double x, y;
+    glfwGetCursorPos(window, &x, &y);
+    cursor_pos(window, x, y);
+    lf_mouse_button_event(glfwGetWindowUserPointer(window),
+                          LF_MOUSE_BUTTON_LEFT, action == GLFW_PRESS);
   }
-  lf_terminate();
-  glfwDestroyWindow(window);
-  glfwTerminate();
-}
-```
-<img src="https://github.com/cococry/Leif/blob/main/branding/ui-elements.png" width=375px/> 
-
-#### Hello-World Plus
-```c
-#include <GLFW/glfw3.h>
-#include <leif/leif.h>
-
-static int winw = 800, winh = 800;
-
-static void resizecb(GLFWwindow* window, int w, int h) {
-  winw = w;
-  winh = h;
-  glViewport(0, 0, w, h);
-  // Resize the leif display on window resize
-  lf_resize_display(w, h);
 }
 
-int main() {
-  glfwInit();
-  GLFWwindow* window = glfwCreateWindow(winw, winh, "Hello", NULL, NULL);
+int main(void) {
+  if (!glfwInit())
+    return 1;
 
-  glfwMakeContextCurrent(window);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MAJOR, 3);
+  glfwWindowHint(GLFW_CONTEXT_VERSION_MINOR, 3);
+  glfwWindowHint(GLFW_OPENGL_PROFILE, GLFW_OPENGL_CORE_PROFILE);
+  glfwWindowHint(GLFW_OPENGL_FORWARD_COMPAT, GLFW_TRUE);
 
-  glfwSetFramebufferSizeCallback(window, resizecb);
-
-  lf_init_glfw(winw, winh, window);
-
-  // Loading a bigger font (replace /home/cococry with your user)
-  LfFont bigfont = lf_load_font("/home/cococry/.leif/assets/fonts/inter.ttf", 50);
-
-  while(!glfwWindowShouldClose(window)) {
-    glClear(GL_COLOR_BUFFER_BIT);
-    glClearColor(0.1f, 0.1f, 0.1f, 1.0f);
-
-    // Starting leif context
-    lf_begin();
-
-    const char* text = "Hello, Leif!";
-    const char* btntext = "Exit";
-
-    // Defining properties of the button
-    LfUIElementProps btnprops = lf_get_theme().button_props;
-    btnprops.margin_left = 0.0f; btnprops.margin_top = 15.0f; btnprops.border_width = 0.0f; btnprops.corner_radius = 9.0f;
-    btnprops.text_color = LF_WHITE;
-    btnprops.color = (LfColor){90, 90, 90, 255};
-
-    // Beginnig a new container
-    {
-      // Styling the container (setting corner radius)
-      LfUIElementProps props = lf_get_theme().div_props;
-      props.corner_radius = 10.0f;
-      lf_push_style_props(props);
-
-      // Positioning the container in the center
-      float width = 400.0f, height = 400.0f;
-      lf_div_begin(((vec2s){(winw - width) / 2.0f, (winh - height) / 2.0f}), ((vec2s){width, height}), false);
-
-      // Popping the container's props again
-      lf_pop_style_props();
-    }
-
-    /* Text */
-    {
-      // Setting big font
-      lf_push_font(&bigfont);
-      // Center the text horizontally
-      lf_set_ptr_x_absolute((winw - lf_text_dimension(text).x) / 2.0f);
-      // Center the text (and button) vertically
-      lf_set_ptr_y_absolute((winh - (lf_text_dimension(text).y + lf_text_dimension(btntext).y + btnprops.padding * 2.0f + btnprops.margin_top)) / 2.0f);
-
-      // Remove any margin
-      LfUIElementProps props = lf_get_theme().text_props;
-      props.margin_left = 0.0f; props.margin_right = 0.0f;
-      // Push the style props
-      lf_push_style_props(props);
-
-      // Render the text
-      lf_text(text);
-
-      // Pop the style props
-      lf_pop_style_props();
-
-      // Unsetting big font
-      lf_pop_font();
-    }
-
-    // Advance into the next line
-    lf_next_line();
-
-    /* Exit Button */
-    {
-      const float width = 180.0f;
-
-      lf_push_style_props(btnprops);
-      // Center the button horizontally
-      lf_set_ptr_x_absolute((winw - (width + btnprops.padding * 2.0f)) / 2.0f);
-
-      // Rendering a button with fixed scale (-1 stands for "use normal height")
-      if(lf_button_fixed(btntext, width, -1) == LF_CLICKED) {
-        // Closing the window when you pressed the button
-        glfwSetWindowShouldClose(window, 1);
-      }
-
-      lf_pop_style_props();
-    }
-
-    // Ending the container
-    lf_div_end();
-
-    // Ending leif context
-    lf_end();
-
-    glfwSwapBuffers(window);
-    glfwPollEvents();
+  GLFWwindow *window = glfwCreateWindow(640, 480, "Leif", NULL, NULL);
+  if (!window) {
+    glfwTerminate();
+    return 1;
   }
 
-  lf_terminate();
+  glfwMakeContextCurrent(window);
+  glfwSwapInterval(1);
+
+  /* Initialize runara with OpenGL */
+  struct rn_init_options_t runara = {
+      .render_backend = RN_RENDER_BACKEND_OPENGL,
+      .gl_load_proc = load_gl_proc,
+  };
+  /* Pass our Initialized runara context to leif */
+  struct lf_state_t *lf = lf_state_init(&(struct lf_init_options_t){
+      .runara_options = &runara,
+      .disable_damage = true,
+  });
+
+  if (!lf) {
+    glfwDestroyWindow(window);
+    glfwTerminate();
+    return 1;
+  }
+
+  /* Load the inter font */
+  void *font =
+      lf_font_load(lf, "/usr/share/fonts/TTF/inter/Inter-Regular.ttf", 24, 0);
+  if (!font) {
+    lf_state_fini(lf);
+    glfwDestroyWindow(window);
+    glfwTerminate();
+    return 1;
+  }
+  /* Use it as the font for all subsequent text */
+  lf_use_font(lf, font);
+
+  lf_set_clear_color(lf, 0x181818ff);
+
+  glfwSetWindowUserPointer(window, lf);
+  glfwSetCursorPosCallback(window, cursor_pos);
+  glfwSetMouseButtonCallback(window, mouse_button);
+
+  while (!glfwWindowShouldClose(window)) {
+    glfwPollEvents();
+
+    int width, height;
+    glfwGetFramebufferSize(window, &width, &height);
+    if (width == 0 || height == 0) {
+      lf_cancel_mouse_input(lf);
+      glfwWaitEvents();
+      continue;
+    }
+    lf_resize_canvas(lf, (uint32_t)width, (uint32_t)height);
+
+    LF_STYLE(lf, direction, LF_LAYOUT_VERTICAL);
+    LF_STYLE(lf, padding, 24);
+    lf_begin(lf);
+
+    LF_STYLE(lf, text_color, LF_WHITE);
+    LF_STYLE(lf, margin_bottom, 16);
+    lf_text(lf, "Welcome to Leif");
+
+    LF_STYLE(lf, color, 0x3478f6ff);
+    LF_STYLE(lf, text_color, LF_WHITE);
+    LF_STYLE(lf, padding_x, 20);
+    LF_STYLE(lf, padding_y, 10);
+    if (lf_button(lf, "Got it"))
+      glfwSetWindowShouldClose(window, GLFW_TRUE);
+
+    lf_end(lf);
+    glfwSwapBuffers(window);
+  }
+
+  lf_state_fini(lf);
   glfwDestroyWindow(window);
   glfwTerminate();
+  return 0;
 }
 ```
 
-<img src="https://github.com/cococry/Leif/blob/main/branding/styling-elements.png" width=375px/> 
+## Building 
 
-## Building your project
+Assuming you want to use the builtin renderer, follow the [build and install instructions for runara](https://github.com/cococry/runara). Leif expects a globally installed runara, so make sure you install it. 
 
-To build your project, link it with leif and its depdencies.
+To build your application, simply build it as you normally would and make sure you're defining `LEIF_IMPLEMENTATION` once before including `leif.h`. 
+If you are using leif with runara, link with `-lrunara` when building. 
+
+## Performance 
+
+If you want to profile leif on your own machine, use the shipped benchmark script that profiles the same scene(s) across different configurations of [Nuklear](https://github.com/Immediate-Mode-UI/Nuklear) and leif:
+
+OpenGL backed renderer:
 ```console
-gcc -o project project.c -lleif -lglfw -lm -lGL -lclipboard
-```
+./profiling/benchmark.sh -renderer gl --frames 10000 --warmup 0
+``` 
 
-## Real world usage
+Vulkan backed renderer:
+```console
+./profiling/benchmark.sh -renderer vk --frames 10000 --warmup 0
+``` 
 
-But how does the leif library perform in real applications? I am currently working on a music player called [lyssa](https://github.com/cococry/lyssa). The frontend of the player
-is written entirely with leif. You can see a brief look at of the application below.
+ > [!NOTE]
+> Both nuklear and leif use [runara]((https://github.com/cococry/runara)) for rendering in the benchmark.
 
-<img src="https://github.com/cococry/lyssa/blob/main/branding/lyssa-showcase.png" width="1000px"/> 
+### Captured profiling samples
 
-A [task management app](https://github.com/cococry/todo) that i also wrote with the leif library:
-<img src="https://github.com/cococry/todo/blob/main/branding/todo-showcase.png" width="1000px"/> 
-
-## Contributing
-
-You can contribute to Leif by:
-  - [Fixing bugs or contributing to features](https://github.com/cococry/lyssa/issues)
-  - [Changing features or adding new functionality](https://github.com/cococry/lyssa/pulls)
-
-
+<img width="800px" src="https://github.com/cococry/leif/blob/leif-2.0/branding/rx7900xtx-profiling.png">
+This was captured on an AMD RX7900 XTX GPU along with a Ryzen 7 3700x CPU.
