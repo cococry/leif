@@ -178,5 +178,5 @@ Vulkan backed renderer:
 
 ### Captured profiling samples
 
-<img width="800px" src="https://github.com/cococry/leif/blob/leif-2.0/branding/rx7900xtx-profiling.png">
+<img width="800px" src="https://github.com/cococry/leif/blob/main/branding/rx7900xtx-profiling.png">
 This was captured on an AMD RX7900 XTX GPU along with a Ryzen 7 3700x CPU.
