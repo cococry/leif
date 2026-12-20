@@ -171,6 +171,12 @@ struct lf_render_implementation_t {
    */
   void (*render_rounded_rect)(void *ext_state, float x, float y, float width,
                               float height, float radius, uint32_t color);
+  /* Optional. called before begin_render for frames that draw. NULL requests
+   * a full redraw; otherwise the rectangles describe the changed regions.
+   * the damage storage stays valid through end_render. skipped frames do not
+   * call this callback.
+   */
+  void (*set_frame_damage)(void *ext_state, const struct lf_damage_t *damage);
 };
 
 /* An easing function that can be used to interpolate values for an animation.
@@ -409,6 +415,7 @@ bool lf_button_id(struct lf_state_t *state, lf_id_t id, const char *label);
 /* Adds a button and returns its current interaction. Options may be null.
  * The base colors come from the pending style, with white as the default
  * background. The default shade follows hover and hold on the current pass.
+ * In aligned layouts, hits and event bounds use the last displayed frame.
  */
 struct lf_interaction_t lf_button_ex(struct lf_state_t                *state,
                                      const char                       *label,
@@ -503,7 +510,7 @@ static inline float _lf_style_padding_y(struct lf_style_t *style, float value) {
 void lf_begin(struct lf_state_t *state);
 /* Converts a position relative to the current container's content origin
  * to screen coordinates. Note that the root's margin and padding offset its
- * origin. 
+ * origin. alignment offsets are finalized when the parent container closes.
  */
 struct lf_position_t lf_to_screen(const struct lf_state_t *state, float x,
                                   float y);
@@ -518,10 +525,10 @@ void lf_div(struct lf_state_t *state);
 struct lf_rect_t lf_div_end(struct lf_state_t *state);
 /* Retrieves the damage regions of the current frame.
  * An empty list means nothing changed, whereas NULL means full redraw.
- * You can pass this list to your rendering engine which is expected to
- * redraw the resulting regions accordingly. If you are using runara,
- * use rn_set_frame_damage with .enable_damage in rn_init_options_t = true, to
- * pass the regions to runara. */
+ * lf_end passes this to the renderer's optional set_frame_damage callback.
+ * Runara handles this automatically when enable_damage is set and a damage
+ * target is selected.
+ */
 const struct lf_damage_t *lf_get_damage_rects(struct lf_state_t *state);
 /* Ends the leif pass and renders only if the queued drawing changed or the
  * last frame was invalidated. Returns true if it rendered anything and false if
@@ -821,6 +828,7 @@ struct lf_state_t {
   struct lf_runara_font_page_t **runara_font_pages;
   size_t                         runara_font_page_count;
   bool                           runara_frame_active;
+  struct rn_damage_rect_t        runara_damage_rects[LF_MAX_DAMAGE_RECTS];
   void (*rounded_rect_override)(void *user, float x, float y, float width,
                                 float height, float radius, uint32_t color);
   void *rounded_rect_user;
@@ -1508,7 +1516,7 @@ static struct lf_rect_t _lf_element_hit_bounds(const struct lf_state_t *state,
   if (!state->layouts[state->layout_depth].aligned)
     return bounds;
 
-  /* aligned positions are final only at close. thus, hits use the last displayed frame. */
+  /* aligned positions are final at close; hits use the displayed frame. */
   size_t index = state->draw_cmds_num;
   if (index < state->previous_cmds_num) {
     const struct lf_draw_command_t *command = &state->previous_cmds[index];
@@ -2811,6 +2819,28 @@ static struct rn_color_t _lf_runara_color(uint32_t color) {
   };
 }
 
+static void _lf_runara_set_frame_damage(void                     *ext_state,
+                                        const struct lf_damage_t *damage) {
+  struct lf_state_t *state = ext_state;
+  struct rn_damage_t frame_damage = {.rects = state->runara_damage_rects};
+  if (damage) {
+    frame_damage.count = damage->count;
+    for (size_t i = 0; i < damage->count; i++) {
+      const struct lf_damage_rect_t *rect = &damage->rects[i];
+      state->runara_damage_rects[i] = (struct rn_damage_rect_t){
+          rect->x, rect->y, rect->width, rect->height};
+    }
+  }
+
+  rn_result_t result =
+      rn_set_frame_damage(state->runara, damage ? &frame_damage : NULL);
+  if (result != RN_OK) {
+    LF_ERROR(&state->log, "RUNARA", "cannot set frame damage: %s",
+             rn_result_to_str(result));
+    lf_invalidate_frame(state);
+  }
+}
+
 static void _lf_runara_begin(void *ext_state) {
   struct lf_state_t *state = ext_state;
   rn_result_t        result = rn_begin(state->runara);
@@ -2938,6 +2968,9 @@ static void _lf_runara_end(void *ext_state) {
     LF_ERROR(&state->log, "RUNARA", "cannot end rendering: %s",
              rn_result_to_str(result));
     lf_invalidate_frame(state);
+  } else if (rn_frame_skipped(state->runara)) {
+    lf_invalidate_frame(state);
+    state->update_requested = true;
   }
 }
 
@@ -3053,6 +3086,8 @@ static bool _lf_runara_init(struct lf_state_t              *state,
       .clear_color = _lf_runara_clear_color,
       .render_rounded_rect =
           state->rounded_rect_override ? _lf_runara_render_rounded_rect : NULL,
+      .set_frame_damage =
+          options->enable_damage ? _lf_runara_set_frame_damage : NULL,
   };
   state->render_state = state;
   return true;
@@ -3610,6 +3645,12 @@ bool lf_end(struct lf_state_t *state) {
   const struct lf_render_implementation_t *render = &state->render_impl;
   void                                    *context = state->render_state;
   state->frame_valid = true;
+  if (render->set_frame_damage) {
+    render->set_frame_damage(context, damage);
+    if (!state->frame_valid)
+      return true;
+  }
+
   render->begin_render(context);
   if (state->frame_valid && state->clear_color_set)
     render->clear_color(context, state->clear_color);
