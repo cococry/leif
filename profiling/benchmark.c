@@ -273,7 +273,6 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
         .present_user_data = window,
         .animation_clock = _animation_clock,
         .animation_clock_user_data = scene,
-        .disable_damage = !damaged,
     };
     scene->leif = lf_state_init(&leif_options);
     if (!scene->leif)
@@ -379,6 +378,9 @@ static bool _frame(struct scene_t *scene, unsigned frame,
   struct lf_state_t *leif = scene->leif;
   scene->animation_time = (double)frame / 60.0;
   messy_scene(leif, frame);
+  if (!damaged)
+    lf_invalidate_frame(leif);
+
   if (damaged && !_submit_damage(leif, rn))
     return false;
 

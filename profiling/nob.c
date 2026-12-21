@@ -1,18 +1,19 @@
 #define _POSIX_C_SOURCE 200809L
 #define NOB_IMPLEMENTATION
-#include "nob.h"
+#include "../third_party/nob.h"
 
 #include <ctype.h>
 #include <unistd.h>
 
-#define CACHE          ".cache"
-#define BUILD          CACHE "/release"
-#define RUNARA_REPO    "https://github.com/cococry/runara.git"
-#define RUNARA_VERSION "5.2.0"
-#define RUNARA         CACHE "/runara-" RUNARA_VERSION
-#define RUNARA_BUILD   BUILD "/runara-" RUNARA_VERSION
-#define NUKLEAR_REPO   "https://github.com/Immediate-Mode-UI/Nuklear.git"
-#define NUKLEAR        CACHE "/nuklear-" NUKLEAR_VERSION
+#define CACHE           ".cache"
+#define BUILD           CACHE "/release"
+#define RUNARA_REPO     "https://github.com/cococry/runara.git"
+#define RUNARA_VERSION  "5.4.0"
+#define RUNARA          CACHE "/runara-" RUNARA_VERSION
+#define RUNARA_BUILD    BUILD "/runara-" RUNARA_VERSION
+#define NUKLEAR_REPO    "https://github.com/Immediate-Mode-UI/Nuklear.git"
+#define NUKLEAR_VERSION "v4.13.3"
+#define NUKLEAR         CACHE "/nuklear-" NUKLEAR_VERSION
 
 static bool _link_flags(Nob_Cmd *cmd);
 static bool _checkout(const char *path, const char *entry, const char *repo,
@@ -95,7 +96,8 @@ static bool _build_runara(void) {
   Nob_Cmd cmd = {0};
   if (configure) {
     nob_cmd_append(&cmd, "meson", "setup", RUNARA_BUILD, RUNARA,
-                   "--buildtype=release", "-Dbackends=all", "-Dmodules=text",
+                   "--buildtype=release", "--default-library=static",
+                   "-Dbackends=all", "-Dmodules=text",
                    "--wrap-mode=nodownload");
     if (nob_file_exists(ninja) == 1)
       nob_cmd_append(&cmd, "--reconfigure");
@@ -123,7 +125,7 @@ static bool _build_benchmark(void) {
                            "gpu_timer.c"};
   const char *inputs[] = {
       "nob.c",
-      "nob.h",
+      "../third_party/nob.h",
       "benchmark.c",
       "messy.c",
       "messy.h",

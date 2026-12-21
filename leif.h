@@ -222,8 +222,9 @@ struct lf_style_t {
    * zero identifies the element by its submission position and kind.
    */
   lf_id_t animation_id;
-  /* divs and the root; off by default. fit-content children in a scrollable
-   * div can grow past the viewport width.
+  /* divs and the root; off by default. fixed_width bounds text wrapping inside
+   * the padding. without it, scrollable content can grow past the viewport
+   * width.
    */
   bool    scrollable;
   /* optional scrollbar style, borrowed through the close of the div.
@@ -1705,7 +1706,7 @@ static float _lf_fixed_axis(float value) {
 
 static float _lf_layout_remaining_width(const struct lf_layout_t *layout,
                                         const struct lf_style_t  *style) {
-  if (layout->style.scrollable)
+  if (layout->style.scrollable && _lf_fixed_axis(layout->style.fixed_width) < 0)
     return -1;
 
   float used =

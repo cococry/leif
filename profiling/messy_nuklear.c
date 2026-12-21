@@ -94,7 +94,9 @@ static uint32_t _blend(uint32_t from, uint32_t to, float factor) {
 
 static bool _same_target(const struct lf_style_t *a,
                          const struct lf_style_t *b) {
-  return a->fixed_size == b->fixed_size && a->margin_left == b->margin_left &&
+  return a->fixed_width == b->fixed_width &&
+         a->fixed_height == b->fixed_height &&
+         a->margin_left == b->margin_left &&
          a->margin_right == b->margin_right && a->margin_top == b->margin_top &&
          a->padding_left == b->padding_left &&
          a->padding_top == b->padding_top &&
@@ -112,7 +114,8 @@ static struct lf_style_t _sample(const struct motion_t *motion,
 
   float remaining = 1 - progress;
   float factor = 1 - remaining * remaining * remaining;
-  style.fixed_size = _lerp(from->fixed_size, to->fixed_size, factor);
+  style.fixed_width = _lerp(from->fixed_width, to->fixed_width, factor);
+  style.fixed_height = _lerp(from->fixed_height, to->fixed_height, factor);
   style.margin_left = _lerp(from->margin_left, to->margin_left, factor);
   style.margin_right = _lerp(from->margin_right, to->margin_right, factor);
   style.margin_top = _lerp(from->margin_top, to->margin_top, factor);
@@ -190,9 +193,9 @@ static void _div(void *user, const struct lf_style_t *style) {
   scene->depth++;
   scene->boxes[scene->depth] =
       (struct box_t){.style = current, .x = pos.x, .y = pos.y};
-  if (current.color && current.fixed_size > 0) {
+  if (current.color && current.fixed_width > 0 && current.fixed_height > 0) {
     struct nk_rect rect =
-        nk_rect(pos.x, pos.y, current.fixed_size, current.fixed_size);
+        nk_rect(pos.x, pos.y, current.fixed_width, current.fixed_height);
     if (_place(scene, &rect))
       nk_fill_rect(scene->canvas, rect, current.corner_radius,
                    _nk_color(current.color));
@@ -203,9 +206,10 @@ static void _div_end(void *user) {
   struct messy_nuklear_t *scene = user;
   const struct box_t     *box = &scene->boxes[scene->depth];
   scene->depth--;
-  float width = box->style.fixed_size > 0 ? box->style.fixed_size : box->width;
+  float width =
+      box->style.fixed_width > 0 ? box->style.fixed_width : box->width;
   float height =
-      box->style.fixed_size > 0 ? box->style.fixed_size : box->height;
+      box->style.fixed_height > 0 ? box->style.fixed_height : box->height;
   _allocate(&scene->boxes[scene->depth], &box->style, width, height);
 }
 

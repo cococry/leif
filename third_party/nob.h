@@ -118,11 +118,6 @@
 #ifndef NOB_H_
 #define NOB_H_
 
-/* Nuklear release tag used by the profiling benchmark. */
-#ifndef NUKLEAR_VERSION
-#define NUKLEAR_VERSION "v4.13.3"
-#endif
-
 #ifdef _WIN32
 #ifndef _CRT_SECURE_NO_WARNINGS
 #define _CRT_SECURE_NO_WARNINGS (1)

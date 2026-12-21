@@ -44,7 +44,8 @@ static void _tiles(const struct messy_ui_t *ui, unsigned tick) {
       float    pad_x = expanded || burst ? 15 : 8;
       float    pad_y = expanded ? 7 : 12;
       ui->div(ui->user,
-              &(struct lf_style_t){.fixed_size = 108,
+              &(struct lf_style_t){.fixed_width = 108,
+                                   .fixed_height = 108,
                                    .margin_left = expanded ? 6 : 0,
                                    .margin_right = expanded ? 4 : 10,
                                    .padding_left = pad_x,
@@ -96,7 +97,8 @@ static void _activity(const struct messy_ui_t *ui, unsigned tick) {
     float pad_x = highlight ? 14 : 6;
     float pad_y = highlight ? 6 : 13;
     ui->div(ui->user,
-            &(struct lf_style_t){.fixed_size = highlight ? 106 : 92,
+            &(struct lf_style_t){.fixed_width = highlight ? 106 : 92,
+                                 .fixed_height = highlight ? 106 : 92,
                                  .margin_right = highlight ? 15 : 5,
                                  .margin_top = highlight ? 0 : 12,
                                  .padding_left = pad_x,
