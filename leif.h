@@ -22,6 +22,15 @@
 
 #ifndef LEIF_CONFIG_INCLUDED
 #define LEIF_CONFIG_INCLUDED
+#ifndef LEIF_VERSION_MAJOR
+#define LEIF_VERSION_MAJOR 1
+#endif
+#ifndef LEIF_VERSION_MINOR
+#define LEIF_VERSION_MINOR 0
+#endif
+#ifndef LEIF_VERSION_PATCH
+#define LEIF_VERSION_PATCH 0
+#endif
 #ifndef LEIF_RUNARA
 #define LEIF_RUNARA 1
 #endif
