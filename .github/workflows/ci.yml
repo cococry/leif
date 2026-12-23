@@ -1,0 +1,53 @@
+name: CI
+
+on:
+  push:
+  pull_request:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build (${{ matrix.cc }})
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        cc: [gcc, clang]
+    env:
+      CC: ${{ matrix.cc }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Build and check standalone Leif
+        run: |
+          "$CC" -std=c11 -O2 -Wall -Wextra -Werror \
+            -DLEIF_RUNARA=0 -DLEIF_IMPLEMENTATION -x c - -lm \
+            -o "$RUNNER_TEMP/leif-check" <<'EOF'
+          #include "leif.h"
+
+          int main(void) {
+            lf_state_fini(NULL);
+            return 0;
+          }
+          EOF
+          "$RUNNER_TEMP/leif-check"
+
+      - name: Install example dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            meson ninja-build pkg-config libglfw3-dev libgl-dev libegl-dev \
+            libfreetype-dev libharfbuzz-dev libicu-dev
+
+      - name: Build all examples
+        run: ./scripts/build_examples.sh
+
+      - name: Verify example binaries
+        run: |
+          test -x build/blocking-glfw
+          test -x build/polling-glfw
