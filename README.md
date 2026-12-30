@@ -67,7 +67,7 @@ To benchmark an individual scene:
 
 Run ./scripts/benchmark.sh --help for all available options.
 
-### Captured profiling samples
+### Captured profiling samples (RX7900XTX, Ryzen 7 5700x)
 
 #### Average time per input event
 
