@@ -17,9 +17,7 @@
 #define RUNARA          CACHE "/runara-" RUNARA_VERSION
 #define RUNARA_BUILD    BUILD "/runara-" RUNARA_VERSION
 #endif
-#define NUKLEAR_REPO    "https://github.com/Immediate-Mode-UI/Nuklear.git"
-#define NUKLEAR_VERSION "v4.13.3"
-#define NUKLEAR         CACHE "/nuklear-" NUKLEAR_VERSION
+
 
 static bool _link_flags(Nob_Cmd *cmd);
 static bool _checkout(const char *path, const char *entry, const char *repo,
@@ -131,13 +129,11 @@ static bool _build_benchmark(void) {
     return false;
 #endif
 
-  if (!_checkout(NUKLEAR, NUKLEAR "/nuklear.h", NUKLEAR_REPO, NUKLEAR_VERSION,
-                 false) ||
-      !_build_runara())
+  if (!_build_runara())
     return false;
 
   const char *sources[] = {"benchmark.c", "aligned.c", "messy.c",
-                           "messy_nuklear.c", "gpu_timer.c"};
+                           "gpu_timer.c"};
   const char *inputs[] = {
       "nob.c",
       "../third_party/nob.h",
@@ -146,8 +142,6 @@ static bool _build_benchmark(void) {
       "aligned.h",
       "messy.c",
       "messy.h",
-      "messy_nuklear.c",
-      NUKLEAR "/nuklear.h",
       "gpu_timer.c",
       "gpu_timer.h",
       "../leif.h",
@@ -169,7 +163,7 @@ static bool _build_benchmark(void) {
 #ifdef RUNARA_AUDIT
   nob_cmd_append(&cmd, "-DRUNARA_AUDIT");
 #endif
-  nob_cmd_append(&cmd, "-I" RUNARA "/include", "-isystem", NUKLEAR,
+  nob_cmd_append(&cmd, "-I" RUNARA "/include",
                  "-DRUNARA_FONT_PATH=\"" RUNARA "/examples/"
                  "IosevkaNerdFont-Regular.ttf\"");
 

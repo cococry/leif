@@ -5,7 +5,7 @@ cd "$(dirname "$0")/../profiling"
 case "${1-}" in
   -h|--help)
     printf '%s\n' 'Usage: benchmark.sh [--scene messy|aligned] [-renderer gl|vk] [--frames N] [--warmup N]' \
-      'The default messy scene compares Leif damage, Leif full redraws and Nuklear full redraws.' \
+      'The default messy scene compares Leif damage and full redraws.' \
       'The aligned scene measures UI passes, redraws and timing for centered buttons in a blocking loop.' \
       'For aligned, --frames and --warmup count input events, including all UI work per event.' \
       'Set RUNARA_AUDIT=1 to build the local checkout in profiling/.cache/runara-audit.' \

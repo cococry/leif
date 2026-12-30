@@ -73,20 +73,17 @@ struct results_t {
 enum benchmark_mode_t {
   LEIF_DAMAGED,
   LEIF_FULL,
-  NUKLEAR_FULL,
   LEIF_ALIGNED,
 };
 
 static const char *const _mode_names[] = {
     [LEIF_DAMAGED] = "Leif damaged",
     [LEIF_FULL] = "Leif full redraw",
-    [NUKLEAR_FULL] = "Nuklear full redraw",
     [LEIF_ALIGNED] = "Leif aligned",
 };
 
 struct scene_t {
   struct lf_state_t      *leif;
-  struct messy_nuklear_t *nuklear;
   struct rn_state_t      *runara;
   GLFWwindow             *window;
   uint32_t                width, height;
@@ -261,7 +258,7 @@ static void _rounded_rect(void *user, float x, float y, float width,
 
 static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
                               bool vulkan, enum benchmark_mode_t mode) {
-  bool damaged = mode != LEIF_FULL && mode != NUKLEAR_FULL;
+  bool damaged = mode != LEIF_FULL;
   scene->window = window;
   glfwSetWindowUserPointer(window, scene);
   scene->vulkan = vulkan;
@@ -285,12 +282,7 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
       .shader_fragment_dedicated_src = vulkan ? _rounded_vk : _rounded_gl,
 #endif
   };
-  if (mode == NUKLEAR_FULL) {
-    scene->runara = rn_state_init(&runara);
-    scene->nuklear = messy_nuklear_init(RUNARA_FONT_PATH);
-    if (!scene->runara || !scene->nuklear)
-      return false;
-  } else {
+  {
     struct lf_init_options_t leif_options = {
         .runara_options = &runara,
         .render_impl = {.render_rounded_rect = _rounded_rect},
@@ -355,13 +347,6 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
     return false;
   }
 
-  if (mode == NUKLEAR_FULL) {
-    const struct rn_box_u32_t canvas = {.width = scene->width,
-                                        .height = scene->height};
-    rn_canvas_set_bounds(rn, &canvas);
-    return true;
-  }
-
   lf_resize_canvas(scene->leif, scene->width, scene->height);
   void *font = lf_font_load(scene->leif, RUNARA_FONT_PATH, 16, 0);
   if (!font) {
@@ -377,15 +362,6 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
 static bool _frame(struct scene_t *scene, unsigned frame,
                    enum benchmark_mode_t mode, bool *rendered) {
   struct rn_state_t *rn = scene->runara;
-  if (mode == NUKLEAR_FULL) {
-    *rendered = messy_nuklear_draw(scene->nuklear, rn, &scene->rounded_marker,
-                                   scene->width, scene->height, frame);
-    if (*rendered && !scene->vulkan)
-      _swap_gl(scene->window);
-
-    return *rendered;
-  }
-
   bool               damaged = mode != LEIF_FULL;
   struct lf_state_t *leif = scene->leif;
   scene->animation_time = (double)frame / 60.0;
@@ -523,14 +499,7 @@ static bool _run(const struct options_t *options, enum benchmark_mode_t mode,
   if (!ok)
     fprintf(stderr, "%s benchmark run failed\n", name);
 
-  if (mode == NUKLEAR_FULL) {
-    messy_nuklear_fini(scene.nuklear);
-    if (scene.runara)
-      rn_state_fini(scene.runara);
-  } else {
-    lf_state_fini(scene.leif);
-  }
-
+  lf_state_fini(scene.leif);
   glfwDestroyWindow(window);
   return ok;
 }
@@ -626,16 +595,14 @@ int main(int argc, char **argv) {
     return 0;
   }
 
-  struct results_t damaged = {0}, full = {0}, nuklear = {0};
+  struct results_t damaged = {0}, full = {0};
   bool             ok = _run(&options, LEIF_DAMAGED, &damaged) &&
-            _run(&options, LEIF_FULL, &full) &&
-            _run(&options, NUKLEAR_FULL, &nuklear);
+            _run(&options, LEIF_FULL, &full);
   glfwTerminate();
   if (!ok)
     return 1;
 
-  if (damaged.width != full.width || damaged.height != full.height ||
-      nuklear.width != full.width || nuklear.height != full.height) {
+  if (damaged.width != full.width || damaged.height != full.height) {
     fputs("Framebuffer dimensions differed between benchmark runs\n", stderr);
     return 1;
   }
@@ -645,10 +612,7 @@ int main(int argc, char **argv) {
          options.frames);
   _print_mode(LEIF_DAMAGED, &damaged, options.frames);
   _print_mode(LEIF_FULL, &full, options.frames);
-  _print_mode(NUKLEAR_FULL, &nuklear, options.frames);
   _print_comparison(LEIF_DAMAGED, &damaged, LEIF_FULL, &full);
-  _print_comparison(NUKLEAR_FULL, &nuklear, LEIF_FULL, &full);
-  _print_comparison(NUKLEAR_FULL, &nuklear, LEIF_DAMAGED, &damaged);
 
   return 0;
 }
