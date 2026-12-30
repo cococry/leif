@@ -4,9 +4,11 @@ set -eu
 cd "$(dirname "$0")/../profiling"
 case "${1-}" in
   -h|--help)
-    printf '%s\n' 'Usage: benchmark.sh [-renderer gl|vk] [--frames N] [--warmup N]' \
-      'Compares the messy scene in Leif with damage enabled, Leif with full redraws, and Nuklear with full redraws.' \
-      'Defaults: gl, 600 measured frames, 120 warmup frames per mode.'
+    printf '%s\n' 'Usage: benchmark.sh [--scene messy|aligned] [-renderer gl|vk] [--frames N] [--warmup N]' \
+      'The default messy scene compares Leif damage, Leif full redraws and Nuklear full redraws.' \
+      'The aligned scene measures UI passes, redraws and timing for centered buttons in a blocking loop.' \
+      'For aligned, --frames and --warmup count input events, including all UI work per event.' \
+      'Defaults are OpenGL, 600 measured frames and 120 warmup frames per mode.'
     exit 0
     ;;
 esac

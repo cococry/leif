@@ -121,12 +121,14 @@ static bool _build_benchmark(void) {
       !_build_runara())
     return false;
 
-  const char *sources[] = {"benchmark.c", "messy.c", "messy_nuklear.c",
-                           "gpu_timer.c"};
+  const char *sources[] = {"benchmark.c", "aligned.c", "messy.c",
+                           "messy_nuklear.c", "gpu_timer.c"};
   const char *inputs[] = {
       "nob.c",
       "../third_party/nob.h",
       "benchmark.c",
+      "aligned.c",
+      "aligned.h",
       "messy.c",
       "messy.h",
       "messy_nuklear.c",

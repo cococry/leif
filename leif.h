@@ -720,6 +720,9 @@ struct lf_draw_command_rect_t {
   /* size including margins, for alignment */
   struct lf_size_t       outer_size;
   struct lf_element_id_t id;
+
+  bool aligned_interactive;
+  bool hovered;
 };
 
 struct lf_draw_command_t {
@@ -791,7 +794,7 @@ struct lf_state_t {
   size_t                  next_element_ordinal;
   bool                    active_element_seen;
   bool                    alignment_interactions;
-  bool                    alignment_geometry_changed;
+  bool                    remember_frame;
   bool                    update_requested;
   struct lf_scroll_list_t scrolls, previous_scrolls;
   struct lf_element_id_t  scroll_drag_id;
@@ -1996,23 +1999,25 @@ _lf_text_command(struct lf_position_t position, const char *text, void *font,
                                     .data = {.text = text_cmd}};
 }
 
-static void _lf_queue_element(struct lf_state_t                    *state,
-                              const struct lf_element_properties_t *properties,
-                              struct lf_rect_t bounds, float wrap_width,
-                              struct lf_text_metrics_t text,
-                              struct lf_element_id_t   id) {
+static struct lf_draw_command_t *
+_lf_queue_element(struct lf_state_t                    *state,
+                  const struct lf_element_properties_t *properties,
+                  struct lf_rect_t bounds, float wrap_width,
+                  struct lf_text_metrics_t text, struct lf_element_id_t id) {
+
   bool                     has_text = text.valid;
   const struct lf_style_t *style = &properties->style;
   struct lf_layout_t      *parent = _lf_layout_current(state);
   _lf_layout_allocate(parent, bounds.width, bounds.height, style);
+
   if (parent->command_index == SIZE_MAX ||
       (!has_text && !_lf_has_background(state, style->color)))
-    return;
+    return NULL;
 
-  struct lf_draw_command_t *commands =
-      _lf_draw_commands_alloc(state, has_text ? 2 : 1);
+  size_t                    n_cmds = has_text ? 2 : 1;
+  struct lf_draw_command_t *commands = _lf_draw_commands_alloc(state, n_cmds);
   if (!commands)
-    return;
+    return NULL;
 
   commands[0] =
       _lf_rect_command((struct lf_position_t){bounds.x, bounds.y}, bounds.width,
@@ -2037,6 +2042,8 @@ static void _lf_queue_element(struct lf_state_t                    *state,
     commands[1] = _lf_text_command(position, properties->text, properties->font,
                                    wrap_width, style->text_color, text.size);
   }
+
+  return commands;
 }
 
 static struct lf_scroll_t *_lf_scroll_find(struct lf_scroll_list_t *list,
@@ -2676,17 +2683,11 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
        * so their paint_bounds are zero before this. */
       current->paint_bounds = previous->paint_bounds;
 
-      /* check if the identity of an aligned container changed eventhough it was
-       * proven before that it is visually indistinguishable from the unchanged
-       * one. normally, leif would skip the frame because nothing visually
-       * changed, however we still need to schedule a new frame with
-       * alignment_geometry_changed to update the outdated element
-       * identifiers.*/
       if (state->alignment_interactions &&
           current->type == LF_DRAW_COMMAND_CONTAINER &&
           (current->data.rect.id.key != previous->data.rect.id.key ||
            current->data.rect.id.ordinal != previous->data.rect.id.ordinal))
-        state->alignment_geometry_changed = true;
+        break;
     }
 
     /* if we went through all draw commands without breaking due to a changed
@@ -2697,7 +2698,6 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
     state->damage.count = 0;
   }
 
-  state->alignment_geometry_changed = true;
   struct lf_clip_scope_t
       current_scopes[sizeof(state->layouts) / sizeof(*state->layouts)],
       previous_scopes[sizeof(state->layouts) / sizeof(*state->layouts)];
@@ -2710,6 +2710,8 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
   size_t count = state->draw_cmds_num > state->previous_cmds_num
                      ? state->draw_cmds_num
                      : state->previous_cmds_num;
+
+  state->remember_frame = true;
 
   for (size_t i = 0; i < count; i++) {
     struct lf_draw_command_t *current =
@@ -2745,6 +2747,26 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
 
       if (!_lf_command_bounds(state, current, current_clip, reuse))
         valid = false;
+
+      if (!state->update_requested &&
+          current->type == LF_DRAW_COMMAND_CONTAINER &&
+          current->data.rect.aligned_interactive) {
+        struct lf_rect_t bounds = {
+            current->position.x,
+            current->position.y,
+            current->data.rect.width,
+            current->data.rect.height,
+        };
+
+        bool hovered =
+            !state->scrollbar_hovered && !state->scroll_drag_axis &&
+            _lf_point_intersects_rect(state->frame_cursor_pos, bounds) &&
+            (!current_clip ||
+             _lf_point_intersects_rect(state->frame_cursor_pos, *current_clip));
+
+        if (hovered != current->data.rect.hovered)
+          state->update_requested = true;
+      }
     }
 
     if (!valid)
@@ -2943,7 +2965,7 @@ static void _lf_runara_clear_color(void *ext_state, uint32_t color) {
 static void _lf_runara_measure_text_wrapped(void *ext_state, const char *text,
                                             void *font, float max_width,
                                             float *width, float *height) {
-  struct lf_state_t                 *state = (lf_state_t *)ext_state;
+  struct lf_state_t                 *state = (struct lf_state_t *)ext_state;
   struct rn_text_preserved_layout_t *layout;
   rn_result_t                        result = rn_text_preserved_layout(
       state->runara_text, text, *(const rn_text_font_handle_t *)font, max_width,
@@ -2971,7 +2993,7 @@ static void _lf_runara_measure_text(void *ext_state, const char *text,
 
 static void _lf_runara_set_text_clip(void                   *ext_state,
                                      const struct lf_rect_t *clip) {
-  struct lf_state_t *state = (lf_state_t *)ext_state;
+  struct lf_state_t *state = (struct lf_state_t *)ext_state;
   struct rn_rect_t   rect;
   if (clip)
     rect = (struct rn_rect_t){clip->x, clip->y, clip->width, clip->height};
@@ -2988,7 +3010,7 @@ static void _lf_runara_set_text_clip(void                   *ext_state,
 static void _lf_runara_render_text_wrapped(void *ext_state, float x, float y,
                                            const char *text, void *font,
                                            float max_width, uint32_t color) {
-  struct lf_state_t *state = (lf_state_t *)ext_state;
+  struct lf_state_t *state = (struct lf_state_t *)ext_state;
   if (!state->runara_frame_active)
     return;
 
@@ -3019,7 +3041,7 @@ static void _lf_runara_render_text(void *ext_state, float x, float y,
 
 static void _lf_runara_render_rect(void *ext_state, float x, float y,
                                    float width, float height, uint32_t color) {
-  struct lf_state_t *state = (lf_state_t *)ext_state;
+  struct lf_state_t *state = (struct lf_state_t *)ext_state;
   if (!state->runara_frame_active)
     return;
 
@@ -3034,7 +3056,7 @@ static void _lf_runara_render_rect(void *ext_state, float x, float y,
 }
 
 static void _lf_runara_end(void *ext_state) {
-  struct lf_state_t *state = (lf_state_t *)ext_state;
+  struct lf_state_t *state = (struct lf_state_t *)ext_state;
   if (!state->runara_frame_active)
     return;
 
@@ -3053,7 +3075,7 @@ static void _lf_runara_end(void *ext_state) {
 static void _lf_runara_render_rounded_rect(void *ext_state, float x, float y,
                                            float width, float height,
                                            float radius, uint32_t color) {
-  struct lf_state_t *state = (lf_state_t *)ext_state;
+  struct lf_state_t *state = (struct lf_state_t *)ext_state;
   if (state->runara_frame_active && state->rounded_rect_override)
     state->rounded_rect_override(state->rounded_rect_user, x, y, width, height,
                                  radius, color);
@@ -3083,7 +3105,7 @@ static bool _lf_runara_grow_font_pages(struct lf_state_t *state,
 
 static void *_lf_runara_font_load(void *ext_state, const char *path,
                                   uint32_t size_px, uint32_t face_index) {
-  struct lf_state_t    *state = (lf_state_t *)ext_state;
+  struct lf_state_t    *state = (struct lf_state_t *)ext_state;
   rn_text_font_handle_t font;
   if (rn_text_load_primary_font(state->runara_text, path, size_px, face_index,
                                 &font) != RN_OK)
@@ -3125,7 +3147,7 @@ static void *_lf_runara_font_load(void *ext_state, const char *path,
 
 static void _lf_runara_resize_canvas(void *ext_state, uint32_t width,
                                      uint32_t height) {
-  struct lf_state_t  *state = (lf_state_t *)ext_state;
+  struct lf_state_t  *state = (struct lf_state_t *)ext_state;
   struct rn_box_u32_t canvas = {.width = width, .height = height};
   rn_canvas_set_bounds(state->runara, &canvas);
 }
@@ -3458,14 +3480,15 @@ lf_button_ex(struct lf_state_t *state, const char *label,
       _lf_measure_text(state, label, font, box.wrap_width);
 
   struct lf_rect_t bounds = _lf_element_bounds(box.rect, &style, text);
-  bool             previous_hits = _lf_layout_current_const(state)->aligned;
-  state->alignment_interactions |= previous_hits;
+
+  bool layout_aligned = _lf_layout_current_const(state)->aligned;
+  state->alignment_interactions |= layout_aligned;
 
   struct lf_rect_t hit_bounds =
       _lf_element_hit_bounds(state, animation_id, bounds);
 
   struct lf_interaction_t interaction =
-      _lf_element_interact(state, &id, label, hit_bounds, previous_hits);
+      _lf_element_interact(state, &id, label, hit_bounds, layout_aligned);
 
   struct lf_element_event_t event = {
       .state = state,
@@ -3492,8 +3515,15 @@ lf_button_ex(struct lf_state_t *state, const char *label,
     bounds = _lf_element_bounds(box.rect, &event.properties.style, text);
   }
 
-  _lf_queue_element(state, &event.properties, bounds, box.wrap_width, text,
-                    animation_id);
+  struct lf_draw_command_t *cmds = _lf_queue_element(
+      state, &event.properties, bounds, box.wrap_width, text, animation_id);
+
+  assert(cmds);
+
+  struct lf_draw_command_t *rect_cmd = &cmds[0];
+  rect_cmd->data.rect.aligned_interactive = layout_aligned;
+  rect_cmd->data.rect.hovered = interaction.hovered;
+
   return interaction;
 }
 
@@ -3508,7 +3538,7 @@ void lf_begin(struct lf_state_t *state) {
   state->next_element_ordinal = 1;
   state->active_element_seen = false;
   state->alignment_interactions = false;
-  state->alignment_geometry_changed = false;
+  state->remember_frame = false;
   state->update_requested = false;
   state->next_animation_ordinal = 1;
   state->animation_seen_count = 0;
@@ -3705,10 +3735,6 @@ const struct lf_damage_t *lf_get_damage_rects(struct lf_state_t *state) {
 
   state->damage = (struct lf_damage_t){.rects = state->damage_rects};
   state->full_damage = state->draw_cmds_failed || !_lf_calculate_damage(state);
-  if (state->alignment_interactions &&
-      (state->full_damage || state->damage.count ||
-       state->alignment_geometry_changed))
-    state->update_requested = true;
 
   state->frame_prepared = true;
   return state->full_damage ? NULL : &state->damage;
@@ -3721,7 +3747,7 @@ bool lf_end(struct lf_state_t *state) {
     return false;
 
   if (damage && !damage->count) {
-    if (state->alignment_interactions && state->alignment_geometry_changed &&
+    if (state->alignment_interactions && state->remember_frame &&
         !_lf_remember_frame(state)) {
       LF_ERROR(&state->log, "UI", "cannot save the aligned frame");
       lf_invalidate_frame(state);
