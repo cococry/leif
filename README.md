@@ -118,3 +118,54 @@ This benchmark environment was used for the sample:
 | Build configuration | Optimized release builds |
 | Warmup | 120 events per scene |
 | Measurements | 600 events per scene |
+
+
+### Captured profiling samples (ThinkPad X220)
+
+#### Average time per input event
+
+All times are in microseconds (µs). Lower is better.
+
+| Renderer | UI thread CPU | Process CPU | GPU rendering |
+|---|---:|---:|---:|
+| leif + runara (OpenGL) | 1279.05 | 1432.71 | 904.35 |
+| GPUI (wgpu) | 6490.78 | 6645.11 | 3343.93 |
+
+Percentage difference in process CPU time and GPU rendering time relative
+to GPUI. Negative values favor leif.
+
+| Scene | OpenGL CPU | OpenGL GPU |
+|---|---:|---:|
+| Animated layouts | -86.8% | -96.8% |
+| Aligned buttons | -83.0% | -95.1% |
+| Nested scrolling | -73.4% | -36.5% |
+| Text wrapping | -66.1% | -43.6% |
+| Text zoom | -71.1% | -57.0% |
+| Typing | -82.6% | -98.7% |
+| Nested clipping | -62.4% | -30.7% |
+| Sparse updates | -89.6% | -99.6% |
+| Color changes | -80.7% | -74.5% |
+| All scenes | -78.4% | -73.0% |
+
+On average, leif redrew 36.7% of the framebuffer with OpenGL.
+
+Even in the nested scrolling benchmark, where every event required a
+full framebuffer redraw, leif used over 73% less CPU time and 36%
+less GPU rendering time than GPUI.
+
+This benchmark environment was used for the sample:
+
+
+|  |  |
+|---|---|
+| CPU | Intel(R) Core(TM) i5-2540M CPU @ 2.60GHz |
+| GPU | Intel HD Graphics 3000 |
+| Driver | Mesa 26.2.8 |
+| OS | Void Linux, X11 |
+| Resolution | 1280 × 720 |
+| leif | 69e23f1 |
+| runara | 5.10.2 |
+| GPUI | 0.3.0 (wgpu) |
+| Build configuration | Optimized release builds |
+| Warmup | 120 events per scene |
+| Measurements | 600 events per scene |
