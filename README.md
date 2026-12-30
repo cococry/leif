@@ -127,6 +127,13 @@ The ThinkPad X220 only support OpenGL 3.3 and does not have hardware Vulkan supp
 
 All times are in microseconds (µs). Lower is better.
 
+| Renderer | UI thread CPU | Process CPU | GPU rendering |
+|---|---:|---:|---:|
+| leif + runara (OpenGL) | 1279.05 | 1432.71 | 904.35 |
+| GPUI (wgpu) | 6490.78 | 6645.11 | 3343.93 |
+
+#### Time per input event by scene
+
 CPU and GPU reductions are relative to GPUI.
 
 | Scene | leif CPU | GPUI CPU | leif GPU | GPUI GPU | CPU reduction | GPU reduction |
