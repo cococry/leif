@@ -35,6 +35,7 @@ static rn_result_t   _gl_present(void *user, uint32_t width, uint32_t height,
 static bool          _gl_init(void);
 static bool          _vk_init(struct rn_state_t *runara);
 static bool          _vk_read(unsigned frame, double *elapsed);
+static void          _vk_begin(VkCommandBuffer command);
 
 static void APIENTRY _gl_clear(GLbitfield mask) {
   if (_timer.enabled && !_timer.recorded[_timer.frame] && !_timer.gl_active) {
@@ -127,6 +128,18 @@ static bool _vk_read(unsigned frame, double *elapsed) {
   *elapsed =
       (double)((timestamps[1] - timestamps[0]) & _timer.mask) * _timer.period;
   return true;
+}
+
+static void _vk_begin(VkCommandBuffer command) {
+  if (!_timer.enabled || _timer.command)
+    return;
+
+  _timer.command = command;
+  uint32_t first = 2 * _timer.frame;
+  vkCmdResetQueryPool(command, _timer.pool, first, 2);
+  /* the swapchain semaphore gates color output, so start at that stage. */
+  vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
+                      _timer.pool, first);
 }
 
 void *gpu_gl_load_proc(const char *name) {
@@ -226,30 +239,40 @@ __wrap_rn_damage_target_create(struct rn_state_t              *state,
 VKAPI_ATTR void VKAPI_CALL __real_vkCmdBeginRenderPass(
     VkCommandBuffer command, const VkRenderPassBeginInfo *begin,
     VkSubpassContents contents);
-VKAPI_ATTR void VKAPI_CALL __real_vkCmdEndRenderPass(VkCommandBuffer command);
+VKAPI_ATTR void VKAPI_CALL __real_vkCmdPipelineBarrier(
+    VkCommandBuffer command, VkPipelineStageFlags src, VkPipelineStageFlags dst,
+    VkDependencyFlags flags, uint32_t memory_count, const VkMemoryBarrier *memory,
+    uint32_t buffer_count, const VkBufferMemoryBarrier *buffers,
+    uint32_t image_count, const VkImageMemoryBarrier *images);
+VKAPI_ATTR VkResult VKAPI_CALL __real_vkEndCommandBuffer(VkCommandBuffer command);
 
-/* runara records one output render pass per submitted frame. */
+VKAPI_ATTR void VKAPI_CALL __wrap_vkCmdPipelineBarrier(
+    VkCommandBuffer command, VkPipelineStageFlags src, VkPipelineStageFlags dst,
+    VkDependencyFlags flags, uint32_t memory_count, const VkMemoryBarrier *memory,
+    uint32_t buffer_count, const VkBufferMemoryBarrier *buffers,
+    uint32_t image_count, const VkImageMemoryBarrier *images) {
+  if (image_count == 1 &&
+      images[0].newLayout == VK_IMAGE_LAYOUT_COLOR_ATTACHMENT_OPTIMAL)
+    _vk_begin(command);
+
+  __real_vkCmdPipelineBarrier(command, src, dst, flags, memory_count, memory,
+                              buffer_count, buffers, image_count, images);
+}
+
 VKAPI_ATTR void VKAPI_CALL __wrap_vkCmdBeginRenderPass(
     VkCommandBuffer command, const VkRenderPassBeginInfo *begin,
     VkSubpassContents contents) {
-  if (_timer.enabled) {
-    _timer.command = command;
-    uint32_t first = 2 * _timer.frame;
-    vkCmdResetQueryPool(command, _timer.pool, first, 2);
-    /* the swapchain semaphore gates color output, so start at that stage. */
-    vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_COLOR_ATTACHMENT_OUTPUT_BIT,
-                        _timer.pool, first);
-  }
-
+  _vk_begin(command);
   __real_vkCmdBeginRenderPass(command, begin, contents);
 }
 
-VKAPI_ATTR void VKAPI_CALL __wrap_vkCmdEndRenderPass(VkCommandBuffer command) {
-  __real_vkCmdEndRenderPass(command);
+VKAPI_ATTR VkResult VKAPI_CALL __wrap_vkEndCommandBuffer(VkCommandBuffer command) {
   if (_timer.enabled && command == _timer.command) {
     vkCmdWriteTimestamp(command, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT,
                         _timer.pool, 2 * _timer.frame + 1);
     _timer.recorded[_timer.frame] = true;
     _timer.command = VK_NULL_HANDLE;
   }
+
+  return __real_vkEndCommandBuffer(command);
 }

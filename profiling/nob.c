@@ -178,7 +178,8 @@ static bool _build_benchmark(void) {
 
   nob_cmd_append(&cmd, "-Wl,--wrap=rn_damage_target_create",
                  "-Wl,--wrap=vkCmdBeginRenderPass",
-                 "-Wl,--wrap=vkCmdEndRenderPass", runara_lib);
+                 "-Wl,--wrap=vkCmdPipelineBarrier",
+                 "-Wl,--wrap=vkEndCommandBuffer", runara_lib);
   if (!_link_flags(&cmd))
     return false;
 
