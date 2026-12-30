@@ -47,9 +47,12 @@ From the repository root:
 
 ## Performance 
 
-**TL;DR:** Across all tested platforms and workloads, leif with [runara](https://github.com/cococry/runara) used 78.5% less 
-CPU time and 72.5% less GPU rendering time than [GPUI](https://github.com/zed-industries/gpui) on average. leif achieves those 
-results in about 3.2k lines of code plus about 12k when counting runara. GPUI contains about 150k lines of code.  
+### **TL;DR:**
+Across all tested platforms and workloads, leif with [runara](https://github.com/cococry/runara) used **71.1% less CPU time and 63.2% less GPU rendering time** than 
+[GPUI](https://github.com/zed-industries/gpui) on average. leif achieves these results in just **3.1k lines of code**, or **16.3k including runara**. GPUI spans 
+approximately **153k lines of code** across all supported platforms.
+
+---
 
 If you want to profile leif on your own machine, use the shipped benchmark script that compares performance between leif and [GPUI](https://github.com/zed-industries/gpui). It profiles several different scenes and prints a performance overview of every scene for you to see. 
 
