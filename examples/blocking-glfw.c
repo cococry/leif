@@ -100,7 +100,7 @@ static void _scene(struct lf_state_t *lf) {
 
   LF_STYLE(lf, text_color, LF_WHITE);
   LF_STYLE(lf, margin_bottom, 20);
-  lf_text(lf, "Welcome to leif!");
+  lf_text(lf, "leif");
 
   LF_STYLE(lf, fixed_width, 500);
   LF_STYLE(lf, fixed_height, 500);
@@ -136,7 +136,7 @@ static void _scene(struct lf_state_t *lf) {
   LF_STYLE(lf, alignment, LF_ALIGNMENT_HORZ_CENTER);
   lf_div(lf);
 
-  const char *labels[] = {"Click me!", "No, click me!", "Noo, me!"};
+  const char *labels[] = {"Cat", "Egg", "Date"};
   for (size_t i = 0; i < sizeof(labels) / sizeof(*labels); i++) {
     LF_STYLE(lf, color, 0x3478f6ff);
     LF_STYLE(lf, text_color, LF_WHITE);
