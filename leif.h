@@ -2620,7 +2620,6 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
       struct lf_draw_command_t       *current = &state->draw_cmds[i];
       const struct lf_draw_command_t *previous = &state->previous_cmds[i];
       if (!_lf_command_matches(current, previous) ||
-          current->color != previous->color ||
           previous->paint_bounds.width < 0 ||
           (current->type == LF_DRAW_COMMAND_CONTAINER &&
            (current->data.rect.end_index != previous->data.rect.end_index ||
@@ -2629,6 +2628,17 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
             !_lf_rect_matches(current->data.rect.content,
                               previous->data.rect.content))))
         break;
+
+      if (current->color != previous->color) {
+        /* a background appearing or disappearing changes the painted bounds */
+        if (current->type != LF_DRAW_COMMAND_TEXT &&
+            _lf_has_background(state, current->color) !=
+                _lf_has_background(state, previous->color))
+          break;
+
+        if (!_lf_damage_add(state, previous->paint_bounds))
+          break;
+      }
 
       current->paint_bounds = previous->paint_bounds;
       if (state->alignment_interactions &&
@@ -2640,6 +2650,9 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
 
     if (i == state->draw_cmds_num)
       return true;
+
+    /* the full comparison starts over, including any earlier color changes */
+    state->damage.count = 0;
   }
 
   state->alignment_geometry_changed = true;
