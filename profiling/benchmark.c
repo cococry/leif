@@ -4,6 +4,7 @@
 #include <GLFW/glfw3native.h>
 
 #include "scenes.h"
+#include "scrolling.h"
 #include "gpu_timer.h"
 #include "runara/opengl.h"
 
@@ -71,6 +72,8 @@ static void        _rounded_rect(void *user, float x, float y, float width,
                                  float height, float radius, uint32_t color);
 static bool        _initialize_scene(struct scene_t *scene, GLFWwindow *window,
                                      bool vulkan, enum benchmark_mode_t mode);
+static void        _scrolling_node(struct lf_state_t             *leif,
+                                   const struct scrolling_node_t *nodes, unsigned i);
 static void        _node(struct scene_t *scene, const struct scene_node *nodes,
                          unsigned i, unsigned hovered);
 static bool _frame(struct scene_t *scene, unsigned frame,
@@ -311,6 +314,58 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
   return true;
 }
 
+static void _scrolling_node(struct lf_state_t             *leif,
+                            const struct scrolling_node_t *nodes, unsigned i) {
+  const struct scrolling_node_t *node = &nodes[i];
+  unsigned center = LF_ALIGNMENT_HORZ_CENTER | LF_ALIGNMENT_VERT_CENTER;
+  LF_STYLE(leif, fixed_width, node->width);
+  LF_STYLE(leif, fixed_height, node->height);
+
+  if (node->kind == SCROLL_TEXT) {
+    LF_STYLE(leif, padding_left, 16);
+    LF_STYLE(leif, text_color, node->color);
+    LF_STYLE(leif, alignment, LF_ALIGNMENT_VERT_CENTER);
+    lf_text(leif, node->label);
+    return;
+  }
+
+  LF_STYLE(leif, color, node->color);
+  if (node->kind == SCROLL_BUTTON) {
+    LF_STYLE(leif, margin_x, 4);
+    LF_STYLE(leif, corner_radius, 6);
+    LF_STYLE(leif, alignment, center);
+    LF_STYLE(leif, text_color, LF_WHITE);
+    lf_button_id(leif, i, node->label);
+    return;
+  }
+
+  if (node->kind == SCROLL_VIEW) {
+    LF_STYLE(leif, direction, LF_LAYOUT_VERTICAL);
+    LF_STYLE(leif, scrollable, true);
+    LF_STYLE(leif, animation_id, node->scroll_id);
+    if (i)
+      LF_STYLE(leif, margin_x, 6);
+
+    struct lf_scroll_list_t *previous =
+        i ? &leif->previous_scrolls : &leif->scrolls;
+    if (node->scroll_id <= previous->count)
+      previous->items[node->scroll_id - 1].axes[1].offset = node->offset;
+  } else {
+    LF_STYLE(leif, alignment, center);
+  }
+
+  if (i)
+    lf_div(leif);
+  else
+    lf_begin(leif);
+
+  for (unsigned j = i + 1; j < node->end; j = nodes[j].end)
+    _scrolling_node(leif, nodes, j);
+
+  if (i)
+    lf_div_end(leif);
+}
+
 static void _node(struct scene_t *scene, const struct scene_node *nodes,
                   unsigned i, unsigned hovered) {
   struct lf_state_t       *leif = scene->leif;
@@ -378,11 +433,15 @@ static bool _frame(struct scene_t *scene, unsigned frame,
   struct lf_state_t *leif = scene->leif;
   scene->animation_time = (double)frame / 60.0;
   int kind = mode == LEIF_ALIGNED ? ALIGNED : MESSY;
-  const struct scene_node *nodes = scene_layout(kind, frame);
-  unsigned step = frame % 8;
-  unsigned hovered = kind == ALIGNED && (step < 4 || step == 7) ? 55 : 0;
-  scene->hover_correct = true;
-  _node(scene, nodes, 0, hovered);
+  if (kind == SCROLLING) {
+    _scrolling_node(leif, scrolling_layout(frame), 0);
+  } else {
+    const struct scene_node *nodes = scene_layout(kind, frame);
+    unsigned                 step = frame % 8;
+    unsigned hovered = kind == ALIGNED && (step < 4 || step == 7) ? 55 : 0;
+    scene->hover_correct = true;
+    _node(scene, nodes, 0, hovered);
+  }
 
   if (!damaged)
     lf_invalidate_frame(leif);
