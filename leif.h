@@ -2734,24 +2734,41 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
     previous_depth = current_depth;
   }
 
+  size_t suffix = 0;
+  if (valid && state->draw_cmds_num != state->previous_cmds_num) {
+    while (suffix < state->draw_cmds_num && suffix < state->previous_cmds_num &&
+           _lf_command_geometry_matches(
+               &state->draw_cmds[state->draw_cmds_num - suffix - 1],
+               &state->previous_cmds[state->previous_cmds_num - suffix - 1])) {
+      suffix++;
+    }
+
+    if (suffix)
+      state->reuse_text = false;
+  }
+
+  size_t ci = prefix, pi = prefix;
+  size_t current_end = state->draw_cmds_num - suffix;
+  size_t previous_end = state->previous_cmds_num - suffix;
   for (size_t i = prefix; i < count; i++) {
+    bool tail = i >= count - suffix;
     struct lf_draw_command_t *current =
-        i < state->draw_cmds_num ? &state->draw_cmds[i] : NULL;
+        tail || ci < current_end ? &state->draw_cmds[ci] : NULL;
     const struct lf_draw_command_t *previous =
-        i < state->previous_cmds_num ? &state->previous_cmds[i] : NULL;
+        tail || pi < previous_end ? &state->previous_cmds[pi] : NULL;
 
     const struct lf_rect_t *current_clip =
-        current ? _lf_command_clip(current, i, current_scopes, &current_depth,
-                                   canvas_clip)
+        current ? _lf_command_clip(current, ci++, current_scopes,
+                                   &current_depth, canvas_clip)
                 : NULL;
 
     const struct lf_rect_t *previous_clip =
-        previous ? _lf_command_clip(previous, i, previous_scopes,
+        previous ? _lf_command_clip(previous, pi++, previous_scopes,
                                     &previous_depth, canvas_clip)
                  : NULL;
 
-    bool matches =
-        current && previous && _lf_command_geometry_matches(current, previous);
+    bool matches = tail || (current && previous &&
+                            _lf_command_geometry_matches(current, previous));
 
     bool clip_matches = current_clip && previous_clip
                             ? _lf_rect_matches(*current_clip, *previous_clip)
