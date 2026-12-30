@@ -1,0 +1,13 @@
+[package]
+name = "leif-benchmark-gpui"
+version = "0.1.0"
+edition = "2024"
+publish = false
+
+[dependencies]
+gpui = "=0.3.0"
+gpui_platform = { version = "=0.3.0", features = ["x11", "wayland"] }
+libc = "0.2"
+
+[build-dependencies]
+cc = "1"
