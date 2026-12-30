@@ -17,6 +17,7 @@
 #define LEIF_IMPLEMENTATION
 #include "leif.h"
 
+#ifndef RN_HAS_ROUNDED_RECT
 /* the dedicated texture pipeline is used for rounded backgrounds. */
 #define ROUNDED_FRAGMENT(pixel)                                                \
   "void main() {\n"                                                            \
@@ -54,6 +55,7 @@ static const char _rounded_vk[] =
         "gl_FragCoord.xy");
 
 #undef ROUNDED_FRAGMENT
+#endif
 
 struct options_t {
   bool     vulkan, aligned;
@@ -94,6 +96,8 @@ struct scene_t {
   bool                    hover_correct;
 };
 
+static bool _compare_gpui;
+
 static bool _parse_count(const char *arg, unsigned minimum, unsigned *out);
 static bool _parse_options(int argc, char **argv, struct options_t *out);
 static void _glfw_error(int code, const char *description);
@@ -102,6 +106,7 @@ static const char *const *_vk_extensions(void *user, uint32_t *count);
 static VkResult           _vk_surface(void *user, VkInstance instance,
                                       VkSurfaceKHR *surface);
 static void _framebuffer_size(void *user, uint32_t *width, uint32_t *height);
+static void _surface_size(void *user, uint32_t *width, uint32_t *height);
 static void _swap_gl(void *user);
 static rn_result_t _present_gl(void *user, uint32_t width, uint32_t height,
                                const struct rn_damage_t *damage);
@@ -110,7 +115,6 @@ static void        _rounded_rect(void *user, float x, float y, float width,
                                  float height, float radius, uint32_t color);
 static bool        _initialize_scene(struct scene_t *scene, GLFWwindow *window,
                                      bool vulkan, enum benchmark_mode_t mode);
-static bool _submit_damage(struct lf_state_t *leif, struct rn_state_t *runara);
 static bool _frame(struct scene_t *scene, unsigned frame,
                    enum benchmark_mode_t mode, bool *rendered);
 static uint64_t _thread_cpu_ns(void);
@@ -157,6 +161,7 @@ static bool _parse_options(int argc, char **argv, struct options_t *out) {
         return false;
 
       out->aligned = strcmp(value, "aligned") == 0;
+      _compare_gpui = strcmp(value, "scrolling") == 0;
     } else if (strcmp(argv[i], "--frames") == 0) {
       if (!_parse_count(value, 1, &out->frames))
         return false;
@@ -197,7 +202,7 @@ static GLFWwindow *_create_window(bool vulkan) {
 
   if (window && !vulkan) {
     glfwMakeContextCurrent(window);
-    glfwSwapInterval(0);
+    glfwSwapInterval(_compare_gpui ? 1 : 0);
   }
 
   return window;
@@ -218,6 +223,12 @@ static void _framebuffer_size(void *user, uint32_t *width, uint32_t *height) {
   glfwGetFramebufferSize(user, &w, &h);
   *width = w > 0 ? (uint32_t)w : 0;
   *height = h > 0 ? (uint32_t)h : 0;
+}
+
+static void _surface_size(void *user, uint32_t *width, uint32_t *height) {
+  const struct scene_t *scene = glfwGetWindowUserPointer(user);
+  *width = scene->width;
+  *height = scene->height;
 }
 
 static void _swap_gl(void *user) {
@@ -252,6 +263,7 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
                               bool vulkan, enum benchmark_mode_t mode) {
   bool damaged = mode != LEIF_FULL && mode != NUKLEAR_FULL;
   scene->window = window;
+  glfwSetWindowUserPointer(window, scene);
   scene->vulkan = vulkan;
   _framebuffer_size(window, &scene->width, &scene->height);
   if (!scene->width || !scene->height)
@@ -268,7 +280,10 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
       .enable_damage = damaged,
       .gl_load_proc = vulkan ? NULL : gpu_gl_load_proc,
       .vk_options = vulkan ? &vk : NULL,
+      .log.quiet = true,
+#ifndef RN_HAS_ROUNDED_RECT
       .shader_fragment_dedicated_src = vulkan ? _rounded_vk : _rounded_gl,
+#endif
   };
   if (mode == NUKLEAR_FULL) {
     scene->runara = rn_state_init(&runara);
@@ -299,8 +314,8 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
     const struct rn_vk_surface_impl_t impl = {
         .user = window,
         .create_vk_surface = _vk_surface,
-        .framebuffer_size = _framebuffer_size,
-        .disable_vsync = true,
+        .framebuffer_size = _surface_size,
+        .disable_vsync = !_compare_gpui,
         .allow_vsync_fallback = true,
     };
     struct rn_vk_managed_surface_t *surface;
@@ -326,11 +341,13 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
   if (result == RN_OK && damaged)
     result = rn_damage_target_set(rn, target);
 
+#ifndef RN_HAS_ROUNDED_RECT
   if (result == RN_OK) {
     const uint8_t white[] = {255, 255, 255, 255};
     result = rn_image_dedicated(rn, 1, 1, white, sizeof(white),
                                 &scene->rounded_marker);
   }
+#endif
 
   if (result != RN_OK) {
     fprintf(stderr, "Renderer initialization failed: %s\n",
@@ -357,22 +374,6 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
   return true;
 }
 
-static bool _submit_damage(struct lf_state_t *leif, struct rn_state_t *runara) {
-  const struct lf_damage_t *damage = lf_get_damage_rects(leif);
-  struct rn_damage_rect_t   rects[LF_MAX_DAMAGE_RECTS];
-  struct rn_damage_t        frame_damage = {.rects = rects};
-  if (damage) {
-    frame_damage.count = damage->count;
-    for (size_t i = 0; i < damage->count; i++) {
-      const struct lf_damage_rect_t *rect = &damage->rects[i];
-      rects[i] = (struct rn_damage_rect_t){rect->x, rect->y, rect->width,
-                                           rect->height};
-    }
-  }
-
-  return rn_set_frame_damage(runara, damage ? &frame_damage : NULL) == RN_OK;
-}
-
 static bool _frame(struct scene_t *scene, unsigned frame,
                    enum benchmark_mode_t mode, bool *rendered) {
   struct rn_state_t *rn = scene->runara;
@@ -395,9 +396,6 @@ static bool _frame(struct scene_t *scene, unsigned frame,
 
   if (!damaged)
     lf_invalidate_frame(leif);
-
-  if (mode == LEIF_DAMAGED && !_submit_damage(leif, rn))
-    return false;
 
   *rendered = lf_end(leif);
   if (scene->draw_failed || leif->draw_cmds_failed ||
@@ -555,7 +553,7 @@ static void _print_mode(enum benchmark_mode_t   mode,
          results->wall_ms, results->wall_ms / frames, unit);
   if (results->gpu.available) {
     double gpu_ms = results->gpu.total_ns / 1e6;
-    printf("  GPU render     %10.3f ms total  %9.3f ms/%s (%u frames timed)\n",
+    printf("  GPU render     %10.3f ms total  %9.5f ms/%s (%u frames timed)\n",
            gpu_ms, gpu_ms / frames, unit, results->gpu.samples);
   } else {
     puts("  GPU render      unavailable (incomplete or unsupported timer "
@@ -583,9 +581,15 @@ static void _print_comparison(enum benchmark_mode_t   mode,
                               const struct results_t *reference) {
   printf("\n%s minus %s (negative means lower time)\n", _mode_names[mode],
          _mode_names[baseline]);
-  _print_delta("CPU thread", (double)value->cpu_ns / 1e6,
-               (double)reference->cpu_ns / 1e6);
-  _print_delta("Frame wall", value->wall_ms, reference->wall_ms);
+  if (_compare_gpui) {
+    puts("  Only GPU render passes are compared. Event loops account for "
+         "presentation waits and CPU work differently.");
+  } else {
+    _print_delta("CPU thread", (double)value->cpu_ns / 1e6,
+                 (double)reference->cpu_ns / 1e6);
+    _print_delta("Frame wall", value->wall_ms, reference->wall_ms);
+  }
+
   if (value->gpu.available && reference->gpu.available)
     _print_delta("GPU render", value->gpu.total_ns / 1e6,
                  reference->gpu.total_ns / 1e6);

@@ -6,11 +6,17 @@
 #include <unistd.h>
 
 #define CACHE           ".cache"
+#ifdef RUNARA_AUDIT
+#define BUILD           CACHE "/audit-release"
+#define RUNARA          CACHE "/runara-audit"
+#define RUNARA_BUILD    BUILD "/runara"
+#else
 #define BUILD           CACHE "/release"
 #define RUNARA_REPO     "https://github.com/cococry/runara.git"
 #define RUNARA_VERSION  "5.4.0"
 #define RUNARA          CACHE "/runara-" RUNARA_VERSION
 #define RUNARA_BUILD    BUILD "/runara-" RUNARA_VERSION
+#endif
 #define NUKLEAR_REPO    "https://github.com/Immediate-Mode-UI/Nuklear.git"
 #define NUKLEAR_VERSION "v4.13.3"
 #define NUKLEAR         CACHE "/nuklear-" NUKLEAR_VERSION
@@ -98,7 +104,12 @@ static bool _build_runara(void) {
     nob_cmd_append(&cmd, "meson", "setup", RUNARA_BUILD, RUNARA,
                    "--buildtype=release", "--default-library=static",
                    "-Dbackends=all", "-Dmodules=text",
-                   "--wrap-mode=nodownload");
+                   "--wrap-mode=nodownload", "-Db_ndebug=true");
+#if defined(__x86_64__)
+    nob_cmd_append(&cmd, "-Dc_args=-march=x86-64 -fno-fast-math");
+#else
+    nob_cmd_append(&cmd, "-Dc_args=-fno-fast-math");
+#endif
     if (nob_file_exists(ninja) == 1)
       nob_cmd_append(&cmd, "--reconfigure");
 
@@ -114,9 +125,13 @@ static bool _build_runara(void) {
 
 static bool _build_benchmark(void) {
   const char *runara_lib = RUNARA_BUILD "/librunara.a";
+#ifndef RUNARA_AUDIT
   if (!_checkout(RUNARA, RUNARA "/meson.build", RUNARA_REPO, RUNARA_VERSION,
-                 true) ||
-      !_checkout(NUKLEAR, NUKLEAR "/nuklear.h", NUKLEAR_REPO, NUKLEAR_VERSION,
+                 true))
+    return false;
+#endif
+
+  if (!_checkout(NUKLEAR, NUKLEAR "/nuklear.h", NUKLEAR_REPO, NUKLEAR_VERSION,
                  false) ||
       !_build_runara())
     return false;
@@ -149,7 +164,7 @@ static bool _build_benchmark(void) {
 
   const char *cc = getenv("CC");
   Nob_Cmd     cmd = {0};
-  nob_cmd_append(&cmd, cc ? cc : "cc", "-std=c11", "-O3", "-g", "-DNDEBUG",
+  nob_cmd_append(&cmd, cc ? cc : "cc", "-std=c11", "-O3", "-DNDEBUG",
                  "-Wall", "-Wextra", "-D_POSIX_C_SOURCE=200809L", "-I..");
   nob_cmd_append(&cmd, "-I" RUNARA "/include", "-isystem", NUKLEAR,
                  "-DRUNARA_FONT_PATH=\"" RUNARA "/examples/"
