@@ -10,7 +10,7 @@
 
 #ifndef RUNARA_FONT_PATH
 #define RUNARA_FONT_PATH                                                       \
-  ".cache/runara-5.4.0/examples/IosevkaNerdFont-Regular.ttf"
+  ".cache/runara-5.10.1/examples/IosevkaNerdFont-Regular.ttf"
 #endif
 
 static void       *_load_gl_proc(const char *name);

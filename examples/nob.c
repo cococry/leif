@@ -7,7 +7,7 @@
 
 #define CACHE          ".cache"
 #define BUILD          "../build"
-#define RUNARA_VERSION "5.4.0"
+#define RUNARA_VERSION "5.10.1"
 #define RUNARA         CACHE "/runara-" RUNARA_VERSION
 #define RUNARA_BUILD   CACHE "/runara-build-" RUNARA_VERSION
 #define RUNARA_INSTALL CACHE "/runara-install-" RUNARA_VERSION
@@ -77,8 +77,8 @@ static bool _install_runara(void) {
 static bool _pkg_flags(Nob_Cmd *cmd) {
   const char *path = CACHE "/pkg-flags";
   Nob_Cmd     pkg = {0};
-  nob_cmd_append(&pkg, "pkg-config", "--cflags", "--libs", "glfw3", "gl",
-                 "harfbuzz", "freetype2", "icu-uc", "icu-i18n");
+  nob_cmd_append(&pkg, "pkg-config", "--cflags", "--libs", "glfw3",
+                 RUNARA_INSTALL "/lib/pkgconfig/runara.pc");
   bool ok = nob_cmd_run(&pkg, .stdout_path = path);
   nob_cmd_free(pkg);
   if (!ok)
@@ -130,11 +130,9 @@ static bool _build_example(const char *source, const Nob_Cmd *flags,
   const char *cc = getenv("CC");
   Nob_Cmd     cmd = {0};
   nob_cmd_append(&cmd, cc ? cc : "cc", "-std=c11", "-O2", "-Wall", "-Wextra",
-                 "-I" RUNARA_INSTALL "/include",
-                 nob_temp_sprintf("-DRUNARA_FONT_PATH=\"%s\"", font), source,
-                 RUNARA_LIB);
+                 nob_temp_sprintf("-DRUNARA_FONT_PATH=\"%s\"", font), source);
   nob_da_append_many(&cmd, flags->items, flags->count);
-  nob_cmd_append(&cmd, "-ldl", "-lm", "-pthread", "-o", binary);
+  nob_cmd_append(&cmd, "-pthread", "-o", binary);
   bool ok = nob_cmd_run(&cmd);
   nob_cmd_free(cmd);
   if (ok)
