@@ -215,7 +215,7 @@ struct gpu_result_t gpu_timer_collect(unsigned rendered) {
   free(_timer.gl_queries);
   free(_timer.recorded);
   _timer = (struct gpu_timer_t){0};
-  result.available = valid && rendered && result.samples == rendered;
+  result.available = valid && result.samples == rendered;
   return result;
 }
 
