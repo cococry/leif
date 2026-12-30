@@ -122,6 +122,8 @@ This benchmark environment was used for the sample:
 
 ### Captured profiling samples (ThinkPad X220)
 
+The ThinkPad X220 only support OpenGL 3.3 and does not have hardware Vulkan support, so only OpenGL profiling was performed. GPUI was forced to use OpenGL 3.3 through webgpu. 
+
 #### Average time per input event
 
 All times are in microseconds (µs). Lower is better.
