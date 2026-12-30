@@ -835,6 +835,7 @@ struct lf_state_t {
   size_t                    previous_cmds_num;
   char                     *previous_text;
   size_t                    previous_text_cap;
+  bool                      reuse_text;
   bool                      frame_valid;
 
   struct lf_damage_rect_t damage_rects[LF_MAX_DAMAGE_RECTS];
@@ -2341,8 +2342,8 @@ static bool _lf_rect_matches(struct lf_rect_t a, struct lf_rect_t b) {
   return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
 }
 
-static bool _lf_command_matches(const struct lf_draw_command_t *a,
-                                const struct lf_draw_command_t *b) {
+static bool _lf_command_geometry_matches(const struct lf_draw_command_t *a,
+                                         const struct lf_draw_command_t *b) {
   if (a->type != b->type || a->position.x != b->position.x ||
       a->position.y != b->position.y)
     return false;
@@ -2351,8 +2352,7 @@ static bool _lf_command_matches(const struct lf_draw_command_t *a,
     return a->data.text.font == b->data.text.font &&
            a->data.text.wrap_width == b->data.text.wrap_width &&
            a->data.text.size.width == b->data.text.size.width &&
-           a->data.text.size.height == b->data.text.size.height &&
-           !strcmp(a->data.text.value, b->data.text.value);
+           a->data.text.size.height == b->data.text.size.height;
   }
 
   return a->data.rect.width == b->data.rect.width &&
@@ -2642,6 +2642,7 @@ static bool _lf_damage_add(struct lf_state_t *state, struct lf_rect_t rect) {
 
 static bool _lf_calculate_damage(struct lf_state_t *state) {
   bool valid = state->frame_valid;
+  state->reuse_text = true;
 
   if (valid && state->draw_cmds_num == state->previous_cmds_num) {
     size_t i = 0;
@@ -2653,7 +2654,9 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
       const struct lf_draw_command_t *previous = &state->previous_cmds[i];
 
       /* a draw command changed, we cannot take the fast path, so break. */
-      if (!_lf_command_matches(current, previous) ||
+      if (!_lf_command_geometry_matches(current, previous) ||
+          (current->type == LF_DRAW_COMMAND_TEXT &&
+           strcmp(current->data.text.value, previous->data.text.value)) ||
           previous->paint_bounds.width < 0 ||
           (current->type == LF_DRAW_COMMAND_CONTAINER &&
            (current->data.rect.end_index != previous->data.rect.end_index ||
@@ -2730,13 +2733,23 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
                  : NULL;
 
     bool matches =
-        current && previous && _lf_command_matches(current, previous);
+        current && previous && _lf_command_geometry_matches(current, previous);
 
     bool clip_matches = current_clip && previous_clip
                             ? _lf_rect_matches(*current_clip, *previous_clip)
                             : current_clip == previous_clip;
 
     if (current) {
+      /* a label can move or reflow without changing its string */
+      if (current->type == LF_DRAW_COMMAND_TEXT &&
+          (matches || state->reuse_text)) {
+        if (!previous || previous->type != LF_DRAW_COMMAND_TEXT ||
+            strcmp(current->data.text.value, previous->data.text.value)) {
+          matches = false;
+          state->reuse_text = false;
+        }
+      }
+
       /* reuse the same command bound bounds if the commands match and they are
        * eligable */
       const struct lf_rect_t *reuse = state->frame_valid && matches &&
@@ -2785,7 +2798,7 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
   return valid;
 }
 
-static bool _lf_remember_frame(struct lf_state_t *state) {
+static bool _lf_copy_frame_text(struct lf_state_t *state) {
   size_t text_size = 0;
   for (size_t i = 0; i < state->draw_cmds_num; i++) {
     const struct lf_draw_command_t *command = &state->draw_cmds[i];
@@ -2819,6 +2832,20 @@ static bool _lf_remember_frame(struct lf_state_t *state) {
       text += size;
     }
   }
+
+  return true;
+}
+
+static bool _lf_remember_frame(struct lf_state_t *state) {
+  /* only redirect pointers once we know the entire buffer can be reused */
+  if (state->reuse_text) {
+    for (size_t i = 0; i < state->draw_cmds_num; i++) {
+      struct lf_draw_command_t *command = &state->draw_cmds[i];
+      if (command->type == LF_DRAW_COMMAND_TEXT)
+        command->data.text.value = state->previous_cmds[i].data.text.value;
+    }
+  } else if (!_lf_copy_frame_text(state))
+    return false;
 
   struct lf_draw_command_t *commands = state->previous_cmds;
   size_t                    capacity = state->previous_cmds_cap;
