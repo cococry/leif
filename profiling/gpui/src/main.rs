@@ -1,12 +1,13 @@
 mod scene;
 use gpui::{
-    AnyElement, App, Bounds, Context, ScrollHandle, Window, WindowBounds, WindowOptions, div,
-    point, prelude::*, px, rgba, size,
+    AnyElement, App, Bounds, Context, Pixels, ScrollHandle, Size, Window, WindowBounds,
+    WindowOptions, div, point, prelude::*, px, rgba, size,
 };
 use std::ffi::{CStr, c_char};
 use std::time::Instant;
 
 const SCROLL_TEXT: u32 = 2;
+const VIEWPORT: Size<Pixels> = size(px(1280.), px(720.));
 
 #[repr(C)]
 struct Node {
@@ -176,8 +177,16 @@ impl Render for Benchmark {
             return div();
         }
 
-        assert_eq!(window.viewport_size(), size(px(1280.), px(720.)));
-        assert_eq!(window.scale_factor(), 1.);
+        let viewport = window.viewport_size();
+        let scale = window.scale_factor();
+        if viewport != VIEWPORT || scale != 1. {
+            eprintln!(
+                "GPUI needs 1280x720 at 1x, got {viewport:?} at {scale}x. \
+                 Use 100% display scaling and allow a floating 1280x720 window."
+            );
+            std::process::exit(1);
+        }
+
         let root = if self.scene.scrolling {
             let nodes = unsafe {
                 let ptr = scrolling_layout(self.frame);
@@ -221,9 +230,10 @@ fn main() {
 
     gpui_platform::application().run(move |cx: &mut App| {
         cx.text_system().add_fonts(vec![font.into()]).unwrap();
-        let bounds = Bounds::centered(None, size(px(1280.), px(720.)), cx);
+        let bounds = Bounds::centered_at(Bounds::maximized(None, cx).center(), VIEWPORT);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(VIEWPORT),
             titlebar: None,
             is_resizable: false,
             ..Default::default()

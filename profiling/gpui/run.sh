@@ -32,6 +32,7 @@ if [ "${1-}" = --build ]; then
 fi
 
 export LD_LIBRARY_PATH="$layer${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}"
+export GPUI_X11_SCALE_FACTOR=1
 case "${1-}" in
   gl)
     export LEIF_GPUI_GL=1 VK_DRIVER_FILES=/dev/null VK_ICD_FILENAMES=/dev/null
