@@ -2922,6 +2922,15 @@ static void _lf_draw_dispatch(struct lf_state_t *state) {
       if (command->paint_bounds.width == 0)
         continue;
 
+#if LEIF_RUNARA_ENABLED
+      const struct lf_rect_t *bounds = &command->paint_bounds;
+      if (state->runara_frame_active && bounds->width > 0 &&
+          !rn_damage_intersects(
+              state->runara, (struct rn_rect_t){bounds->x, bounds->y,
+                                                bounds->width, bounds->height}))
+        continue;
+#endif
+
       if (render->set_text_clip && text_clip_dirty) {
         render->set_text_clip(context, clip);
         text_clip_dirty = false;
