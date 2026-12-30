@@ -127,18 +127,18 @@ The ThinkPad X220 only support OpenGL 3.3 and does not have hardware Vulkan supp
 
 All times are in microseconds (µs). Lower is better.
 
-| Scene | leif UI thread CPU | GPUI UI thread CPU | leif process CPU | GPUI process CPU | leif GPU | GPUI GPU |
-|---|---:|---:|---:|---:|---:|---:|
-| Animated layouts | 676.623 | 5845.183 | 794.745 | 6001.986 | 117.184 | 3694.521 |
-| Aligned buttons | 900.945 | 5984.166 | 1043.429 | 6153.471 | 105.015 | 2158.960 |
-| Nested scrolling | 2951.252 | 11659.273 | 3129.592 | 11773.285 | 2048.941 | 3225.809 |
-| Text wrapping | 1525.825 | 4834.926 | 1691.700 | 4996.203 | 1685.881 | 2990.170 |
-| Text zoom | 1056.201 | 4031.461 | 1210.717 | 4188.824 | 798.260 | 1858.065 |
-| Typing | 606.907 | 4163.911 | 752.641 | 4325.886 | 29.715 | 2274.108 |
-| Nested clipping | 1424.365 | 4057.858 | 1586.798 | 4216.636 | 1914.506 | 2762.192 |
-| Sparse updates | 807.079 | 8994.317 | 948.058 | 9152.126 | 21.034 | 5572.427 |
-| Color changes | 1562.218 | 8845.946 | 1736.680 | 8997.553 | 1418.642 | 5559.132 |
-| All scenes | 1279.046 | 6490.782 | 1432.707 | 6645.108 | 904.353 | 3343.932 |
+| Scene | leif CPU | GPUI CPU | leif GPU | GPUI GPU |
+|---|---:|---:|---:|---:|
+| Animated layouts | 794.745 | 6001.986 | 117.184 | 3694.521 |
+| Aligned buttons | 1043.429 | 6153.471 | 105.015 | 2158.960 |
+| Nested scrolling | 3129.592 | 11773.285 | 2048.941 | 3225.809 |
+| Text wrapping | 1691.700 | 4996.203 | 1685.881 | 2990.170 |
+| Text zoom | 1210.717 | 4188.824 | 798.260 | 1858.065 |
+| Typing | 752.641 | 4325.886 | 29.715 | 2274.108 |
+| Nested clipping | 1586.798 | 4216.636 | 1914.506 | 2762.192 |
+| Sparse updates | 948.058 | 9152.126 | 21.034 | 5572.427 |
+| Color changes | 1736.680 | 8997.553 | 1418.642 | 5559.132 |
+| All scenes | 1432.707 | 6645.108 | 904.353 | 3343.932 |
 
 Percentage difference in process CPU time and GPU rendering time relative
 to GPUI. Negative values favor leif.
