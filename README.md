@@ -2,7 +2,7 @@
 
 **leif.h is a single-header, high-performance immediate-mode UI framework**
 
-***TL;DR:*** leif is a single-header library that accumulates UI elements and input events and produces **packed draw commands** alongside **damaged regions**, [reducing frame-times by up to 83% and GPU times by up to 78%](https://github.com/cococry/leif/tree/main#captured-profiling-samples) compared with [GPUI](https://github.com/zed-industries/gpui).
+***TL;DR:*** leif is a single-header library that accumulates UI elements and input events and produces **packed draw commands** alongside **damaged regions**, [reducing CPU times by up to 83% and GPU times by up to 78%](https://github.com/cococry/leif/tree/main#captured-profiling-samples) compared with [GPUI](https://github.com/zed-industries/gpui).
 
 The library is designed to give embedding applications full control over their event loop, explicitly supporting **both blocking and polling loops**. Write immediate-mode UI even in a blocking application just as you would in a polling one, and have fun with all that extra battery life. 
 
