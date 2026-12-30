@@ -127,34 +127,20 @@ The ThinkPad X220 only support OpenGL 3.3 and does not have hardware Vulkan supp
 
 All times are in microseconds (µs). Lower is better.
 
-| Scene | leif CPU | GPUI CPU | leif GPU | GPUI GPU |
-|---|---:|---:|---:|---:|
-| Animated layouts | 794.745 | 6001.986 | 117.184 | 3694.521 |
-| Aligned buttons | 1043.429 | 6153.471 | 105.015 | 2158.960 |
-| Nested scrolling | 3129.592 | 11773.285 | 2048.941 | 3225.809 |
-| Text wrapping | 1691.700 | 4996.203 | 1685.881 | 2990.170 |
-| Text zoom | 1210.717 | 4188.824 | 798.260 | 1858.065 |
-| Typing | 752.641 | 4325.886 | 29.715 | 2274.108 |
-| Nested clipping | 1586.798 | 4216.636 | 1914.506 | 2762.192 |
-| Sparse updates | 948.058 | 9152.126 | 21.034 | 5572.427 |
-| Color changes | 1736.680 | 8997.553 | 1418.642 | 5559.132 |
-| All scenes | 1432.707 | 6645.108 | 904.353 | 3343.932 |
+CPU and GPU reductions are relative to GPUI.
 
-Percentage difference in process CPU time and GPU rendering time relative
-to GPUI. Negative values favor leif.
-
-| Scene | OpenGL CPU | OpenGL GPU |
-|---|---:|---:|
-| Animated layouts | -86.8% | -96.8% |
-| Aligned buttons | -83.0% | -95.1% |
-| Nested scrolling | -73.4% | -36.5% |
-| Text wrapping | -66.1% | -43.6% |
-| Text zoom | -71.1% | -57.0% |
-| Typing | -82.6% | -98.7% |
-| Nested clipping | -62.4% | -30.7% |
-| Sparse updates | -89.6% | -99.6% |
-| Color changes | -80.7% | -74.5% |
-| All scenes | -78.4% | -73.0% |
+| Scene | leif CPU | GPUI CPU | leif GPU | GPUI GPU | CPU reduction | GPU reduction |
+|---|---:|---:|---:|---:|---:|---:|
+| Animated layouts | 794.745 | 6001.986 | 117.184 | 3694.521 | 86.8% | 96.8% |
+| Aligned buttons | 1043.429 | 6153.471 | 105.015 | 2158.960 | 83.0% | 95.1% |
+| Nested scrolling | 3129.592 | 11773.285 | 2048.941 | 3225.809 | 73.4% | 36.5% |
+| Text wrapping | 1691.700 | 4996.203 | 1685.881 | 2990.170 | 66.1% | 43.6% |
+| Text zoom | 1210.717 | 4188.824 | 798.260 | 1858.065 | 71.1% | 57.0% |
+| Typing | 752.641 | 4325.886 | 29.715 | 2274.108 | 82.6% | 98.7% |
+| Nested clipping | 1586.798 | 4216.636 | 1914.506 | 2762.192 | 62.4% | 30.7% |
+| Sparse updates | 948.058 | 9152.126 | 21.034 | 5572.427 | 89.6% | 99.6% |
+| Color changes | 1736.680 | 8997.553 | 1418.642 | 5559.132 | 80.7% | 74.5% |
+| All scenes | 1432.707 | 6645.108 | 904.353 | 3343.932 | 78.4% | 73.0% |
 
 This benchmark environment was used for the sample:
 
