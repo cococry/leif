@@ -67,7 +67,7 @@ To benchmark an individual scene:
 
 Run ./scripts/benchmark.sh --help for all available options.
 
-### Captured profiling samples (RX7900XTX, Ryzen 7 5700x)
+### Captured profiling samples (RX 7900 XTX, Ryzen 7 5700X)
 
 #### Average time per input event
 
@@ -75,35 +75,65 @@ All times are in microseconds (µs). Lower is better.
 
 | Renderer | UI thread CPU | Process CPU | GPU rendering |
 |---|---:|---:|---:|
-| leif + runara (OpenGL) | 228.71 | 286.81 | 13.89 |
-| GPUI (wgpu) | 1113.30 | 1180.76 | 30.45 |
-| leif + runara (Vulkan) | 253.33 | 317.04 | 17.72 |
-| GPUI (wgpu) | 1127.78 | 1195.85 | 30.42 |
+| leif + runara (OpenGL) | 184.92 | 238.46 | 13.94 |
+| GPUI (wgpu, OpenGL) | 1071.90 | 1185.58 | 17.61 |
+| leif + runara (Vulkan) | 189.22 | 255.16 | 15.01 |
+| GPUI (wgpu, Vulkan) | 1029.17 | 1127.85 | 30.51 |
 
-Percentage difference in process CPU time and GPU rendering time relative
-to GPUI. Negative values favor leif.
+#### Time per input event by scene
 
-| Scene | OpenGL CPU | OpenGL GPU | Vulkan CPU | Vulkan GPU |
-|---|---:|---:|---:|---:|
-| Animated layouts | -80.8% | -78.4% | -78.9% | -70.5% |
-| Aligned buttons | -73.5% | -66.1% | -71.3% | -56.5% |
-| Nested scrolling | -83.7% | -32.7% | -83.3% | -38.1% |
-| Text wrapping | -41.2% | -36.8% | -38.0% | -37.0% |
-| Text zoom | -59.7% | -54.7% | -53.5% | -21.8% |
-| Typing | -72.8% | -70.6% | -70.5% | -63.5% |
-| Nested clipping | -58.2% | -31.9% | -44.6% | +10.1% |
-| Sparse updates | -84.4% | -75.8% | -82.1% | -69.8% |
-| Color changes | -75.8% | -46.9% | -74.5% | -33.6% |
-| All scenes | -75.7% | -54.4% | -73.5% | -41.8% |
+CPU and GPU reductions are relative to GPUI on the same backend. CPU times
+include all threads in the process. GPU times exclude presentation.
+A negative reduction means leif took longer than GPUI.
 
-On average, leif redrew 36.7% of the framebuffer with OpenGL and
-37.3% with Vulkan.
+##### OpenGL
 
-Even in the nested scrolling benchmark, where every event required a
-full framebuffer redraw, leif used over 83% less CPU time and 32–38%
-less GPU rendering time than GPUI.
+| Scene | leif CPU | GPUI CPU | leif GPU | GPUI GPU | CPU reduction | GPU reduction |
+|---|---:|---:|---:|---:|---:|---:|
+| Animated layouts | 147.434 | 895.840 | 6.424 | 16.593 | 83.5% | 61.3% |
+| Aligned buttons | 205.006 | 855.740 | 9.642 | 15.183 | 76.0% | 36.5% |
+| Nested scrolling | 483.534 | 3606.486 | 21.619 | 19.485 | 86.6% | -10.9% |
+| Text wrapping | 269.108 | 772.189 | 19.058 | 17.563 | 65.1% | -8.5% |
+| Text zoom | 198.975 | 661.629 | 12.640 | 14.665 | 69.9% | 13.8% |
+| Typing | 152.587 | 654.392 | 8.129 | 14.869 | 76.7% | 45.3% |
+| Nested clipping | 225.284 | 637.524 | 22.633 | 19.864 | 64.7% | -13.9% |
+| Sparse updates | 191.591 | 1298.487 | 7.832 | 20.203 | 85.2% | 61.2% |
+| Color changes | 272.603 | 1287.915 | 17.511 | 20.081 | 78.8% | 12.8% |
+| All scenes | 238.458 | 1185.578 | 13.943 | 17.612 | 79.9% | 20.8% |
 
-This benchmark environment was used for the sample:  
+##### Vulkan
+
+| Scene | leif CPU | GPUI CPU | leif GPU | GPUI GPU | CPU reduction | GPU reduction |
+|---|---:|---:|---:|---:|---:|---:|
+| Animated layouts | 154.612 | 828.872 | 6.580 | 29.640 | 81.3% | 77.8% |
+| Aligned buttons | 216.230 | 776.387 | 9.669 | 28.292 | 72.1% | 65.8% |
+| Nested scrolling | 501.788 | 3560.874 | 18.573 | 31.976 | 85.9% | 41.9% |
+| Text wrapping | 286.741 | 709.144 | 19.585 | 29.928 | 59.6% | 34.6% |
+| Text zoom | 225.345 | 627.588 | 18.312 | 27.807 | 64.1% | 34.1% |
+| Typing | 169.171 | 652.960 | 7.788 | 27.839 | 74.1% | 72.0% |
+| Nested clipping | 252.931 | 536.101 | 31.351 | 32.960 | 52.8% | 4.9% |
+| Sparse updates | 203.405 | 1235.352 | 7.622 | 33.051 | 83.5% | 76.9% |
+| Color changes | 286.173 | 1223.376 | 15.567 | 33.094 | 76.6% | 53.0% |
+| All scenes | 255.155 | 1127.851 | 15.005 | 30.510 | 77.4% | 50.8% |
+
+#### Framebuffer redraws
+
+Across 5,400 input events per backend, leif recorded the following passes.
+The average percentage of the framebuffer redrawn per event includes follow-up
+passes and counts skipped passes as zero pixels.
+
+| Renderer | Passes | Follow-ups | Full | Partial | Skipped | Pixels redrawn per event |
+|---|---:|---:|---:|---:|---:|---:|
+| OpenGL | 5,550 | 150 | 600 | 4,669 | 281 | 36.7% |
+| Vulkan | 5,550 | 150 | 600 | 4,669 | 281 | 37.3% |
+
+Nested scrolling required a full framebuffer redraw on every event.
+On OpenGL, leif used 86.6% less process CPU time and 10.9% more GPU rendering
+time than GPUI. On Vulkan, leif used 85.9% less process CPU time and
+41.9% less GPU rendering time.
+
+#### Benchmark environment
+
 |  |  |
 |---|---|
 | CPU | AMD Ryzen 7 5700X |
@@ -111,13 +141,12 @@ This benchmark environment was used for the sample:
 | Driver | Mesa 26.2.8 |
 | OS | Void Linux, X11 |
 | Resolution | 1280 × 720 |
-| leif | a05eced |
-| runara | 5.10.0 |
-| GPUI | 0.3.0 (wgpu) |
+| leif | c62d317 |
+| runara | 5.10.2 |
+| GPUI | 0.3.0 (wgpu, floating benchmark window) |
 | Build configuration | Optimized release builds |
 | Warmup | 120 events per scene |
 | Measurements | 600 events per scene |
-
 
 ### Captured profiling samples (ThinkPad X220)
 

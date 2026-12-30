@@ -232,6 +232,7 @@ fn main() {
         cx.text_system().add_fonts(vec![font.into()]).unwrap();
         let bounds = Bounds::centered_at(Bounds::maximized(None, cx).center(), VIEWPORT);
         let options = WindowOptions {
+            kind: gpui::WindowKind::Dialog,
             window_bounds: Some(WindowBounds::Windowed(bounds)),
             window_min_size: Some(VIEWPORT),
             titlebar: None,
