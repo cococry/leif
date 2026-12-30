@@ -97,6 +97,13 @@ to GPUI. Negative values favor leif.
 | Color changes | -75.8% | -46.9% | -74.5% | -33.6% |
 | All scenes | -75.7% | -54.4% | -73.5% | -41.8% |
 
+On average, leif redrew 36.7% of the framebuffer with OpenGL and
+37.3% with Vulkan.
+
+Even in the nested scrolling benchmark, where every event required a
+full framebuffer redraw, leif used over 83% less CPU time and 32–38%
+less GPU rendering time than GPUI.
+
 This benchmark environment was used for the sample:  
 |  |  |
 |---|---|
