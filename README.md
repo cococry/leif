@@ -80,7 +80,6 @@ All times are in microseconds (µs). Lower is better.
 | leif + runara (Vulkan) | 253.33 | 317.04 | 17.72 |
 | GPUI (wgpu) | 1127.78 | 1195.85 | 30.42 |
 
-
 Percentage difference in process CPU time and GPU rendering time relative
 to GPUI. Negative values favor leif.
 
@@ -149,14 +148,7 @@ to GPUI. Negative values favor leif.
 | Color changes | -80.7% | -74.5% |
 | All scenes | -78.4% | -73.0% |
 
-On average, leif redrew 36.7% of the framebuffer with OpenGL.
-
-Even in the nested scrolling benchmark, where every event required a
-full framebuffer redraw, leif used over 73% less CPU time and 36%
-less GPU rendering time than GPUI.
-
 This benchmark environment was used for the sample:
-
 
 |  |  |
 |---|---|
