@@ -22,14 +22,20 @@ if [ "${RUNARA_AUDIT:-0}" = 1 ]; then
     exit 1
   fi
 
-  "$CC" -std=c11 -O2 -DRUNARA_AUDIT -o .cache/nob-audit nob.c
-  .cache/nob-audit >&2
-  exec .cache/audit-release/benchmark "$@"
+  mode=audit
+  define=-DRUNARA_AUDIT
+elif [ -f ../runara-5.10.0/meson.build ]; then
+  mode=local
+  define=-DRUNARA_LOCAL
+else
+  mode=upstream
+  define=
 fi
 
-if [ ! -x .cache/nob ] || [ nob.c -nt .cache/nob ] || [ ../third_party/nob.h -nt .cache/nob ]; then
-  "$CC" -std=c11 -O2 -o .cache/nob nob.c
+nob=.cache/nob-$mode
+if [ ! -x "$nob" ] || [ nob.c -nt "$nob" ] || [ ../third_party/nob.h -nt "$nob" ]; then
+  "$CC" -std=c11 -O2 $define -o "$nob" nob.c
 fi
 
-.cache/nob >&2
-exec .cache/release/benchmark "$@"
+"$nob" >&2
+exec ".cache/$mode-release/benchmark" "$@"

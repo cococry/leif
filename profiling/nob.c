@@ -5,30 +5,32 @@
 #include <ctype.h>
 #include <unistd.h>
 
-#define CACHE           ".cache"
-#ifdef RUNARA_AUDIT
-#define BUILD           CACHE "/audit-release"
-#define RUNARA          CACHE "/runara-audit"
-#define RUNARA_BUILD    BUILD "/runara"
+#define CACHE          ".cache"
+#define RUNARA_VERSION "5.10.0"
+#if defined(RUNARA_AUDIT)
+#define BUILD  CACHE "/audit-release"
+#define RUNARA CACHE "/runara-audit"
+#elif defined(RUNARA_LOCAL)
+#define BUILD  CACHE "/local-release"
+#define RUNARA "../runara-" RUNARA_VERSION
 #else
-#define BUILD           CACHE "/release"
-#define RUNARA_REPO     "https://github.com/cococry/runara.git"
-#define RUNARA_VERSION  "5.4.0"
-#define RUNARA          CACHE "/runara-" RUNARA_VERSION
-#define RUNARA_BUILD    BUILD "/runara-" RUNARA_VERSION
+#define BUILD       CACHE "/upstream-release"
+#define RUNARA_REPO "https://github.com/cococry/runara.git"
+#define RUNARA      CACHE "/runara-" RUNARA_VERSION
 #endif
-
+#define RUNARA_BUILD BUILD "/runara-" RUNARA_VERSION
 
 static bool _link_flags(Nob_Cmd *cmd);
-static bool _checkout(const char *path, const char *entry, const char *repo,
-                      const char *version, bool submodules);
+#ifdef RUNARA_REPO
+static bool _checkout(void);
+#endif
 static bool _build_runara(void);
 static bool _build_benchmark(void);
 
 static bool _link_flags(Nob_Cmd *cmd) {
   const char *path = BUILD "/pkg-flags";
   Nob_Cmd     pkg = {0};
-  nob_cmd_append(&pkg, "pkg-config", "--libs", "glfw3", "gl", "vulkan",
+  nob_cmd_append(&pkg, "pkg-config", "--libs", "glfw3", "gl", "egl", "vulkan",
                  "shaderc", "harfbuzz", "freetype2", "icu-uc", "icu-i18n");
 
   bool ok = nob_cmd_run(&pkg, .stdout_path = path);
@@ -55,41 +57,40 @@ static bool _link_flags(Nob_Cmd *cmd) {
   return ok;
 }
 
-static bool _checkout(const char *path, const char *entry, const char *repo,
-                      const char *version, bool submodules) {
-  if (nob_file_exists(entry) == 1)
+#ifdef RUNARA_REPO
+static bool _checkout(void) {
+  if (nob_file_exists(RUNARA "/meson.build") == 1)
     return true;
 
   /* publish the checkout after git finishes so a failed clone can be retried.
    */
-  char *staging = nob_temp_sprintf("%s.XXXXXX", path);
+  char *staging = nob_temp_sprintf("%s.XXXXXX", RUNARA);
   if (!mkdtemp(staging)) {
     perror("Could not create a temporary dependency checkout");
     return false;
   }
 
   Nob_Cmd cmd = {0};
-  nob_cmd_append(&cmd, "git", "clone", "--depth", "1", "--branch", version);
-  if (submodules)
-    nob_cmd_append(&cmd, "--recurse-submodules");
-
-  nob_cmd_append(&cmd, repo, staging);
+  nob_cmd_append(&cmd, "git", "clone", "--depth", "1", "--branch",
+                 RUNARA_VERSION, "--recurse-submodules", RUNARA_REPO, staging);
   bool ok = nob_cmd_run(&cmd);
-  if (ok && rename(staging, path) == 0) {
+  if (ok && rename(staging, RUNARA) == 0) {
     nob_cmd_free(cmd);
     return true;
   }
 
   /* another benchmark may have published the same checkout first. */
-  ok = nob_file_exists(entry) == 1;
+  ok = nob_file_exists(RUNARA "/meson.build") == 1;
   nob_cmd_append(&cmd, "rm", "-rf", "--", staging);
   nob_cmd_run(&cmd);
   nob_cmd_free(cmd);
   if (!ok)
-    nob_log(NOB_ERROR, "Could not check out %s at %s", repo, version);
+    nob_log(NOB_ERROR, "Could not check out %s at %s", RUNARA_REPO,
+            RUNARA_VERSION);
 
   return ok;
 }
+#endif
 
 static bool _build_runara(void) {
   const char *ninja = RUNARA_BUILD "/build.ninja";
@@ -101,8 +102,8 @@ static bool _build_runara(void) {
   if (configure) {
     nob_cmd_append(&cmd, "meson", "setup", RUNARA_BUILD, RUNARA,
                    "--buildtype=release", "--default-library=static",
-                   "-Dbackends=all", "-Dmodules=text",
-                   "--wrap-mode=nodownload", "-Db_ndebug=true");
+                   "-Dbackends=all", "-Dmodules=text", "--wrap-mode=nodownload",
+                   "-Db_ndebug=true");
 #if defined(__x86_64__)
     nob_cmd_append(&cmd, "-Dc_args=-march=x86-64 -fno-fast-math");
 #else
@@ -123,9 +124,8 @@ static bool _build_runara(void) {
 
 static bool _build_benchmark(void) {
   const char *runara_lib = RUNARA_BUILD "/librunara.a";
-#ifndef RUNARA_AUDIT
-  if (!_checkout(RUNARA, RUNARA "/meson.build", RUNARA_REPO, RUNARA_VERSION,
-                 true))
+#ifdef RUNARA_REPO
+  if (!_checkout())
     return false;
 #endif
 
@@ -158,11 +158,8 @@ static bool _build_benchmark(void) {
 
   const char *cc = getenv("CC");
   Nob_Cmd     cmd = {0};
-  nob_cmd_append(&cmd, cc ? cc : "cc", "-std=c11", "-O3", "-DNDEBUG",
-                 "-Wall", "-Wextra", "-D_POSIX_C_SOURCE=200809L", "-I..");
-#ifdef RUNARA_AUDIT
-  nob_cmd_append(&cmd, "-DRUNARA_AUDIT");
-#endif
+  nob_cmd_append(&cmd, cc ? cc : "cc", "-std=c11", "-O3", "-DNDEBUG", "-Wall",
+                 "-Wextra", "-D_POSIX_C_SOURCE=200809L", "-I..");
   nob_cmd_append(&cmd, "-I" RUNARA "/include",
                  "-DRUNARA_FONT_PATH=\"" RUNARA "/examples/"
                  "IosevkaNerdFont-Regular.ttf\"");

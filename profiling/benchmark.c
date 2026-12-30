@@ -17,46 +17,6 @@
 #define LEIF_IMPLEMENTATION
 #include "leif.h"
 
-#ifndef RUNARA_AUDIT
-/* the dedicated texture pipeline is used for rounded backgrounds. */
-#define ROUNDED_FRAGMENT(pixel)                                                \
-  "void main() {\n"                                                            \
-  "  vec2 pixel = " pixel ";\n"                                                \
-  "  float radius = v_uv.x;\n"                                                 \
-  "  vec2 half_size = v_rect.zw * 0.5;\n"                                      \
-  "  vec2 q = abs(pixel - v_rect.xy - half_size) - half_size + radius;\n"      \
-  "  float coverage;\n"                                                        \
-  "  if (min(q.x, q.y) <= 0.0) {\n"                                            \
-  "    coverage = clamp(radius + 0.5 - max(q.x, q.y), 0.0, 1.0);\n"            \
-  "  } else {\n"                                                               \
-  "    float d2 = dot(q, q);\n"                                                \
-  "    if (d2 >= v_uv.y + radius + 0.25) discard;\n"                           \
-  "    coverage = radius >= 0.5 && d2 <= v_uv.y - radius + 0.25\n"             \
-  "        ? 1.0 : clamp(radius + 0.5 - sqrt(d2), 0.0, 1.0);\n"                \
-  "  }\n"                                                                      \
-  "  out_color = vec4(v_color.rgb, v_color.a * coverage);\n"                   \
-  "}\n"
-
-static const char _rounded_gl[] =
-    "#version 330 core\n"
-    "in vec2 v_uv;\n"
-    "in vec4 v_color;\n"
-    "flat in vec4 v_rect;\n"
-    "uniform vec2 u_screen_size;\n"
-    "out vec4 out_color;\n" ROUNDED_FRAGMENT(
-        "vec2(gl_FragCoord.x, u_screen_size.y - gl_FragCoord.y)");
-
-static const char _rounded_vk[] =
-    "#version 450\n"
-    "layout(location = 0) in vec2 v_uv;\n"
-    "layout(location = 1) in vec4 v_color;\n"
-    "layout(location = 5) flat in vec4 v_rect;\n"
-    "layout(location = 0) out vec4 out_color;\n" ROUNDED_FRAGMENT(
-        "gl_FragCoord.xy");
-
-#undef ROUNDED_FRAGMENT
-#endif
-
 struct options_t {
   bool     vulkan, aligned;
   unsigned frames, warmup;
@@ -87,7 +47,6 @@ struct scene_t {
   struct rn_state_t      *runara;
   GLFWwindow             *window;
   uint32_t                width, height;
-  struct rn_image_t       rounded_marker;
   double                  animation_time;
   bool                    draw_failed, vulkan;
   bool                    hover_correct;
@@ -248,11 +207,13 @@ static double _animation_clock(void *user) {
 
 static void _rounded_rect(void *user, float x, float y, float width,
                           float height, float radius, uint32_t color) {
-  struct scene_t *scene = user;
-  rn_result_t     result =
-      messy_draw_rect(scene->runara, &scene->rounded_marker,
-                      (struct rn_rect_t){x, y, width, height}, radius, color);
-  if (result != RN_OK)
+  struct scene_t   *scene = user;
+  struct rn_color_t tint = {
+      (color >> 24) / 255.0f, ((color >> 16) & 255) / 255.0f,
+      ((color >> 8) & 255) / 255.0f, (color & 255) / 255.0f};
+  if (rn_draw_rect_rounded(scene->runara,
+                           (struct rn_rect_t){x, y, width, height}, radius,
+                           tint) != RN_OK)
     scene->draw_failed = true;
 }
 
@@ -278,9 +239,6 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
       .gl_load_proc = vulkan ? NULL : gpu_gl_load_proc,
       .vk_options = vulkan ? &vk : NULL,
       .log.quiet = true,
-#ifndef RUNARA_AUDIT
-      .shader_fragment_dedicated_src = vulkan ? _rounded_vk : _rounded_gl,
-#endif
   };
   {
     struct lf_init_options_t leif_options = {
@@ -332,14 +290,6 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
 
   if (result == RN_OK && damaged)
     result = rn_damage_target_set(rn, target);
-
-#ifndef RUNARA_AUDIT
-  if (result == RN_OK) {
-    const uint8_t white[] = {255, 255, 255, 255};
-    result = rn_image_dedicated(rn, 1, 1, white, sizeof(white),
-                                &scene->rounded_marker);
-  }
-#endif
 
   if (result != RN_OK) {
     fprintf(stderr, "Renderer initialization failed: %s\n",

@@ -16,8 +16,3 @@ struct messy_ui_t {
 
 void              messy_emit(const struct messy_ui_t *ui, unsigned frame);
 void              messy_scene(struct lf_state_t *leif, unsigned frame);
-struct rn_color_t messy_color(uint32_t color);
-rn_result_t       messy_draw_rect(struct rn_state_t       *runara,
-                                  const struct rn_image_t *marker,
-                                  struct rn_rect_t rect, float radius,
-                                  uint32_t color);

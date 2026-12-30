@@ -153,30 +153,3 @@ void messy_scene(struct lf_state_t *leif, unsigned frame) {
                                 .text = _leif_text};
   messy_emit(&ui, frame);
 }
-
-struct rn_color_t messy_color(uint32_t color) {
-  const float scale = 1.0f / 255.0f;
-  return (struct rn_color_t){
-      (color >> 24) * scale, ((color >> 16) & 0xff) * scale,
-      ((color >> 8) & 0xff) * scale, (color & 0xff) * scale};
-}
-
-rn_result_t messy_draw_rect(struct rn_state_t       *runara,
-                            const struct rn_image_t *marker,
-                            struct rn_rect_t rect, float radius,
-                            uint32_t color) {
-  struct rn_color_t tint = messy_color(color);
-#ifdef RUNARA_AUDIT
-  (void)marker;
-  return rn_draw_rect_rounded(runara, rect, radius, tint);
-#else
-  if (radius <= 0)
-    return rn_draw_rect(runara, rect, tint);
-
-  /* the rounded-rectangle shader reads the radius from the uv. */
-  struct rn_image_t image = *marker;
-  image.uv[0] = image.uv[2] = radius;
-  image.uv[1] = image.uv[3] = radius * radius;
-  return rn_draw_texture(runara, &image, rect, tint);
-#endif
-}
