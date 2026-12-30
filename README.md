@@ -47,22 +47,67 @@ From the repository root:
 
 ## Performance 
 
-If you want to profile leif on your own machine, use the shipped benchmark script that profiles the same scene(s) across different configurations of [Nuklear](https://github.com/Immediate-Mode-UI/Nuklear) and leif:
+If you want to profile leif on your own machine, use the shipped benchmark script that compares performance between leif and [GPUI](https://github.com/zed-industries/gpui). It profiles several different scenes and prints a performance overview of every scene for you to see. 
 
 OpenGL backed renderer:
 ```console
-./scripts/benchmark.sh -renderer gl --frames 10000 --warmup 0
+./scripts/benchmark.sh --scene all --renderer gl
 ``` 
 
 Vulkan backed renderer:
 ```console
-./scripts/benchmark.sh -renderer vk --frames 10000 --warmup 0
+./scripts/benchmark.sh --scene all --renderer vk
 ``` 
 
- > [!NOTE]
-> Both nuklear and leif use [runara](https://github.com/cococry/runara) for rendering in the benchmark.
+To benchmark an individual scene:
+
+```console
+./scripts/benchmark.sh --scene scrolling --renderer vk --frames 1000
+``` 
+
+Run ./scripts/benchmark.sh --help for all available options.
 
 ### Captured profiling samples
 
-<img width="800px" src="https://github.com/cococry/leif/blob/main/branding/rx7900xtx-profiling.png">
-This was captured on an AMD RX7900 XTX GPU along with a Ryzen 7 3700x CPU.
+#### Average time per input event
+
+All times are in microseconds (µs). Lower is better.
+
+| Renderer | UI thread CPU | Process CPU | GPU rendering |
+|---|---:|---:|---:|
+| leif + runara (OpenGL) | 228.71 | 286.81 | 13.89 |
+| GPUI (wgpu) | 1113.30 | 1180.76 | 30.45 |
+| leif + runara (Vulkan) | 253.33 | 317.04 | 17.72 |
+| GPUI (wgpu) | 1127.78 | 1195.85 | 30.42 |
+
+
+Percentage difference in process CPU time and GPU rendering time relative
+to GPUI. Negative values favor leif.
+
+| Scene | OpenGL CPU | OpenGL GPU | Vulkan CPU | Vulkan GPU |
+|---|---:|---:|---:|---:|
+| Animated layouts | -80.8% | -78.4% | -78.9% | -70.5% |
+| Aligned buttons | -73.5% | -66.1% | -71.3% | -56.5% |
+| Nested scrolling | -83.7% | -32.7% | -83.3% | -38.1% |
+| Text wrapping | -41.2% | -36.8% | -38.0% | -37.0% |
+| Text zoom | -59.7% | -54.7% | -53.5% | -21.8% |
+| Typing | -72.8% | -70.6% | -70.5% | -63.5% |
+| Nested clipping | -58.2% | -31.9% | -44.6% | +10.1% |
+| Sparse updates | -84.4% | -75.8% | -82.1% | -69.8% |
+| Color changes | -75.8% | -46.9% | -74.5% | -33.6% |
+| All scenes | -75.7% | -54.4% | -73.5% | -41.8% |
+
+This benchmark environment was used for the sample:  
+|  |  |
+|---|---|
+| CPU | AMD Ryzen 7 5700X |
+| GPU | AMD Radeon RX 7900 XTX |
+| Driver | Mesa 26.2.8 |
+| OS | Void Linux, X11 |
+| Resolution | 1280 × 720 |
+| leif | a05eced |
+| runara | 5.10.0 |
+| GPUI | 0.3.0 (wgpu) |
+| Build configuration | Optimized release builds |
+| Warmup | 120 events per scene |
+| Measurements | 600 events per scene |
