@@ -3,12 +3,13 @@
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
 
-#include "scenes.h"
-#include "scrolling.h"
 #include "gpu_timer.h"
 #include "runara/opengl.h"
+#include "scenes.h"
+#include "scrolling.h"
 
 #include <errno.h>
+#include <inttypes.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -18,42 +19,31 @@
 #include "leif.h"
 
 struct options_t {
-  bool     vulkan, aligned;
+  bool     vulkan;
+  int      scene;
   unsigned frames, warmup;
 };
 
 struct results_t {
   unsigned            passes, rendered, partial;
   uint32_t            width, height;
-  uint64_t            cpu_ns, pixels;
+  uint64_t            cpu_ns, process_ns, pixels;
   double              wall_ms;
   struct gpu_result_t gpu;
 };
 
-enum benchmark_mode_t {
-  LEIF_DAMAGED,
-  LEIF_FULL,
-  LEIF_ALIGNED,
-};
-
-static const char *const _mode_names[] = {
-    [LEIF_DAMAGED] = "Leif damaged",
-    [LEIF_FULL] = "Leif full redraw",
-    [LEIF_ALIGNED] = "Leif aligned",
-};
-
 struct scene_t {
-  struct lf_state_t      *leif;
-  struct rn_state_t      *runara;
-  GLFWwindow             *window;
-  uint32_t                width, height;
-  void                   *fonts[ZOOM_MAX + 1];
-  double                  animation_time;
-  bool                    draw_failed, vulkan;
-  bool                    hover_correct;
+  struct lf_state_t *leif;
+  struct rn_state_t *runara;
+  uint32_t           width, height;
+  void              *fonts[ZOOM_MAX + 1];
+  double             animation_time;
+  bool               draw_failed, hover_correct;
 };
 
-static bool _compare_gpui;
+struct comparison_t {
+  struct results_t leif, gpui;
+};
 
 static bool _parse_count(const char *arg, unsigned minimum, unsigned *out);
 static bool _parse_options(int argc, char **argv, struct options_t *out);
@@ -71,25 +61,24 @@ static double      _animation_clock(void *user);
 static void        _rounded_rect(void *user, float x, float y, float width,
                                  float height, float radius, uint32_t color);
 static bool        _initialize_scene(struct scene_t *scene, GLFWwindow *window,
-                                     bool vulkan, enum benchmark_mode_t mode);
+                                     const struct options_t *options);
 static void        _scrolling_node(struct lf_state_t             *leif,
                                    const struct scrolling_node_t *nodes, unsigned i);
 static void        _node(struct scene_t *scene, const struct scene_node *nodes,
                          unsigned i, unsigned hovered);
-static bool _frame(struct scene_t *scene, unsigned frame,
-                   enum benchmark_mode_t mode, bool *rendered);
-static uint64_t _thread_cpu_ns(void);
-static bool     _run_event(struct scene_t *scene, unsigned event,
-                           enum benchmark_mode_t mode, struct results_t *results);
-static bool _run(const struct options_t *options, enum benchmark_mode_t mode,
-                 struct results_t *results);
-static void _print_mode(enum benchmark_mode_t   mode,
-                        const struct results_t *results, unsigned frames);
-static void _print_delta(const char *name, double value, double reference);
-static void _print_comparison(enum benchmark_mode_t   mode,
-                              const struct results_t *value,
-                              enum benchmark_mode_t   baseline,
-                              const struct results_t *reference);
+static bool        _frame(struct scene_t *scene, unsigned frame, int kind,
+                          bool *rendered);
+static uint64_t    _cpu_ns(clockid_t clock);
+static bool        _run_event(struct scene_t *scene, unsigned event, int kind,
+                              struct results_t *results);
+static bool _run(const struct options_t *options, struct results_t *results);
+static bool _run_gpui(const struct options_t *options,
+                      struct results_t       *results);
+static void _add_results(struct results_t *sum, const struct results_t *part);
+static void _metric(const char *name, double leif, double gpui,
+                    unsigned events);
+static void _print_comparison(const char *name, const struct comparison_t *pair,
+                              unsigned events);
 
 static bool _parse_count(const char *arg, unsigned minimum, unsigned *out) {
   if (*arg < '0' || *arg > '9')
@@ -111,22 +100,22 @@ static bool _parse_options(int argc, char **argv, struct options_t *out) {
     if (i + 1 == argc)
       return false;
 
+    const char *arg = argv[i];
     const char *value = argv[i + 1];
-    if (strcmp(argv[i], "-renderer") == 0) {
+    if (!strcmp(arg, "-r") || !strcmp(arg, "--renderer") ||
+        !strcmp(arg, "-renderer")) {
       if (strcmp(value, "gl") != 0 && strcmp(value, "vk") != 0)
         return false;
 
       out->vulkan = strcmp(value, "vk") == 0;
-    } else if (strcmp(argv[i], "--scene") == 0) {
-      if (strcmp(value, "messy") != 0 && strcmp(value, "aligned") != 0)
+    } else if (!strcmp(arg, "-s") || !strcmp(arg, "--scene")) {
+      out->scene = !strcmp(value, "all") ? SCENE_COUNT : scene_index(value);
+      if (out->scene < 0)
         return false;
-
-      out->aligned = strcmp(value, "aligned") == 0;
-      _compare_gpui = strcmp(value, "scrolling") == 0;
-    } else if (strcmp(argv[i], "--frames") == 0) {
+    } else if (!strcmp(arg, "-f") || !strcmp(arg, "--frames")) {
       if (!_parse_count(value, 1, &out->frames))
         return false;
-    } else if (strcmp(argv[i], "--warmup") == 0) {
+    } else if (!strcmp(arg, "-w") || !strcmp(arg, "--warmup")) {
       if (!_parse_count(value, 0, &out->warmup))
         return false;
     } else {
@@ -163,7 +152,7 @@ static GLFWwindow *_create_window(bool vulkan) {
 
   if (window && !vulkan) {
     glfwMakeContextCurrent(window);
-    glfwSwapInterval(_compare_gpui ? 1 : 0);
+    glfwSwapInterval(1);
   }
 
   return window;
@@ -223,11 +212,9 @@ static void _rounded_rect(void *user, float x, float y, float width,
 }
 
 static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
-                              bool vulkan, enum benchmark_mode_t mode) {
-  bool damaged = mode != LEIF_FULL;
-  scene->window = window;
+                              const struct options_t *options) {
+  bool vulkan = options->vulkan;
   glfwSetWindowUserPointer(window, scene);
-  scene->vulkan = vulkan;
   _framebuffer_size(window, &scene->width, &scene->height);
   if (!scene->width || !scene->height)
     return false;
@@ -240,28 +227,23 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
   const struct rn_init_options_t runara = {
       .render_backend =
           vulkan ? RN_RENDER_BACKEND_VULKAN : RN_RENDER_BACKEND_OPENGL,
-      .enable_damage = damaged,
+      .enable_damage = true,
       .gl_load_proc = vulkan ? NULL : gpu_gl_load_proc,
       .vk_options = vulkan ? &vk : NULL,
       .log.quiet = true,
   };
-  {
-    struct lf_init_options_t leif_options = {
-        .runara_options = &runara,
-        .render_impl = {.render_rounded_rect = _rounded_rect},
-        .render_state = scene,
-        .present = !vulkan && !damaged ? _swap_gl : NULL,
-        .present_user_data = window,
-        .animation_clock = _animation_clock,
-        .animation_clock_user_data = scene,
-    };
-    scene->leif = lf_state_init(&leif_options);
-    if (!scene->leif)
-      return false;
+  struct lf_init_options_t leif_options = {
+      .runara_options = &runara,
+      .render_impl = {.render_rounded_rect = _rounded_rect},
+      .render_state = scene,
+      .animation_clock = _animation_clock,
+      .animation_clock_user_data = scene,
+  };
+  scene->leif = lf_state_init(&leif_options);
+  if (!scene->leif)
+    return false;
 
-    scene->runara = lf_runara_state(scene->leif);
-  }
-
+  scene->runara = lf_runara_state(scene->leif);
   struct rn_state_t         *rn = scene->runara;
   struct rn_damage_target_t *target = NULL;
   rn_result_t                result = RN_OK;
@@ -270,14 +252,14 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
         .user = window,
         .create_vk_surface = _vk_surface,
         .framebuffer_size = _surface_size,
-        .disable_vsync = !_compare_gpui,
+        .disable_vsync = false,
         .allow_vsync_fallback = true,
     };
     struct rn_vk_managed_surface_t *surface;
     result = rn_vk_surface_create(rn, &impl, &surface);
-    if (result == RN_OK && damaged)
+    if (result == RN_OK)
       result = rn_damage_target_create(rn, NULL, &target);
-  } else if (damaged) {
+  } else {
     result = RN_ERROR_BACKEND;
     if (glfwGetWindowAttrib(window, GLFW_CONTEXT_CREATION_API) ==
         GLFW_EGL_CONTEXT_API)
@@ -293,7 +275,7 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
     }
   }
 
-  if (result == RN_OK && damaged)
+  if (result == RN_OK)
     result = rn_damage_target_set(rn, target);
 
   if (result != RN_OK) {
@@ -303,13 +285,17 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
   }
 
   lf_resize_canvas(scene->leif, scene->width, scene->height);
-  void *font = lf_font_load(scene->leif, RUNARA_FONT_PATH, 16, 0);
-  if (!font) {
-    fprintf(stderr, "Could not load %s\n", RUNARA_FONT_PATH);
-    return false;
+  unsigned first = options->scene == ZOOM ? ZOOM_MIN : 16;
+  unsigned last = options->scene == ZOOM ? ZOOM_MAX : 16;
+  for (unsigned size = first; size <= last; size++) {
+    scene->fonts[size] = lf_font_load(scene->leif, RUNARA_FONT_PATH, size, 0);
+    if (!scene->fonts[size]) {
+      fprintf(stderr, "Could not load %s at %u px\n", RUNARA_FONT_PATH, size);
+      return false;
+    }
   }
 
-  lf_use_font(scene->leif, font);
+  lf_use_font(scene->leif, scene->fonts[16]);
   lf_set_clear_color(scene->leif, 0x181818ff);
   return true;
 }
@@ -426,13 +412,10 @@ static void _node(struct scene_t *scene, const struct scene_node *nodes,
     lf_div_end(leif);
 }
 
-static bool _frame(struct scene_t *scene, unsigned frame,
-                   enum benchmark_mode_t mode, bool *rendered) {
-  struct rn_state_t *rn = scene->runara;
-  bool               damaged = mode != LEIF_FULL;
+static bool _frame(struct scene_t *scene, unsigned frame, int kind,
+                   bool *rendered) {
   struct lf_state_t *leif = scene->leif;
   scene->animation_time = (double)frame / 60.0;
-  int kind = mode == LEIF_ALIGNED ? ALIGNED : MESSY;
   if (kind == SCROLLING) {
     _scrolling_node(leif, scrolling_layout(frame), 0);
   } else {
@@ -443,30 +426,23 @@ static bool _frame(struct scene_t *scene, unsigned frame,
     _node(scene, nodes, 0, hovered);
   }
 
-  if (!damaged)
-    lf_invalidate_frame(leif);
-
   *rendered = lf_end(leif);
   if (scene->draw_failed || leif->draw_cmds_failed ||
       (*rendered && !leif->frame_valid))
     return false;
 
-  if (damaged) {
-    if (*rendered && rn_frame_skipped(rn)) {
-      lf_invalidate_frame(leif);
-      *rendered = false;
-    }
-
-    return rn_set_frame_damage(rn, NULL) == RN_OK;
+  if (*rendered && rn_frame_skipped(scene->runara)) {
+    lf_invalidate_frame(leif);
+    *rendered = false;
   }
 
-  return *rendered;
+  return rn_set_frame_damage(scene->runara, NULL) == RN_OK;
 }
 
-static uint64_t _thread_cpu_ns(void) {
+static uint64_t _cpu_ns(clockid_t clock) {
   struct timespec time;
-  if (clock_gettime(CLOCK_THREAD_CPUTIME_ID, &time) != 0) {
-    perror("CLOCK_THREAD_CPUTIME_ID");
+  if (clock_gettime(clock, &time) != 0) {
+    perror("clock_gettime");
     exit(EXIT_FAILURE);
   }
 
@@ -476,20 +452,20 @@ static uint64_t _thread_cpu_ns(void) {
 /* each input can require one follow-up to correct hover after layout */
 #define ALIGNED_MAX_PASSES 2
 
-static bool _run_event(struct scene_t *scene, unsigned event,
-                       enum benchmark_mode_t mode, struct results_t *results) {
-  bool aligned = mode == LEIF_ALIGNED;
+static bool _run_event(struct scene_t *scene, unsigned event, int kind,
+                       struct results_t *results) {
+  bool aligned = kind == ALIGNED;
   for (unsigned pass = 0; pass < ALIGNED_MAX_PASSES; pass++) {
     bool rendered;
     if (!results) {
-      if (!_frame(scene, event, mode, &rendered))
+      if (!_frame(scene, event, kind, &rendered))
         return false;
     } else {
       gpu_timer_begin(results->passes);
       double   wall_start = glfwGetTime();
-      uint64_t cpu_start = _thread_cpu_ns();
-      bool     ok = _frame(scene, event, mode, &rendered);
-      results->cpu_ns += _thread_cpu_ns() - cpu_start;
+      uint64_t cpu_start = _cpu_ns(CLOCK_THREAD_CPUTIME_ID);
+      bool     ok = _frame(scene, event, kind, &rendered);
+      results->cpu_ns += _cpu_ns(CLOCK_THREAD_CPUTIME_ID) - cpu_start;
       results->wall_ms += 1000.0 * (glfwGetTime() - wall_start);
       gpu_timer_end();
       if (!ok)
@@ -498,15 +474,12 @@ static bool _run_event(struct scene_t *scene, unsigned event,
       results->passes++;
       if (rendered) {
         results->rendered++;
-        uint64_t area = (uint64_t)scene->width * scene->height;
-        uint64_t pixels = area;
-        if (aligned || mode == LEIF_DAMAGED) {
-          pixels = 0;
-          struct rn_damage_rect_t rect;
-          for (size_t j = 0; rn_get_frame_damage_rect(scene->runara, j, &rect);
-               j++)
-            pixels += (uint64_t)rect.width * rect.height;
-        }
+        uint64_t                area = (uint64_t)scene->width * scene->height;
+        uint64_t                pixels = 0;
+        struct rn_damage_rect_t rect;
+        for (size_t j = 0; rn_get_frame_damage_rect(scene->runara, j, &rect);
+             j++)
+          pixels += (uint64_t)rect.width * rect.height;
 
         results->pixels += pixels;
         if (pixels < area)
@@ -529,27 +502,27 @@ static bool _run_event(struct scene_t *scene, unsigned event,
   return false;
 }
 
-static bool _run(const struct options_t *options, enum benchmark_mode_t mode,
-                 struct results_t *results) {
-  const char *name = _mode_names[mode];
-  fprintf(stderr, "%s run (%u warmup, %u measured)\n", name, options->warmup,
-          options->frames);
+static bool _run(const struct options_t *options, struct results_t *results) {
   GLFWwindow *window = _create_window(options->vulkan);
   if (!window)
     return false;
 
   struct scene_t scene = {0};
-  bool           ok = _initialize_scene(&scene, window, options->vulkan, mode);
+  bool           ok = _initialize_scene(&scene, window, options);
   if (ok) {
     results->width = scene.width;
     results->height = scene.height;
-    if (options->aligned)
+    if (options->scene == ALIGNED)
       lf_cursor_pos_event(scene.leif, scene.width * 0.5f, scene.height * 0.5f);
 
-    unsigned passes = options->aligned ? ALIGNED_MAX_PASSES : 1;
+    unsigned passes = options->scene == ALIGNED ? ALIGNED_MAX_PASSES : 1;
     gpu_timer_init(scene.runara, options->vulkan, options->frames * passes);
 
+    uint64_t start = 0;
     for (unsigned i = 0; i < options->warmup + options->frames; i++) {
+      if (i == options->warmup)
+        start = _cpu_ns(CLOCK_PROCESS_CPUTIME_ID);
+
       glfwPollEvents();
       uint32_t width, height;
       _framebuffer_size(window, &width, &height);
@@ -561,131 +534,151 @@ static bool _run(const struct options_t *options, enum benchmark_mode_t mode,
         break;
       }
 
-      ok = _run_event(&scene, i, mode, i < options->warmup ? NULL : results);
+      ok = _run_event(&scene, i, options->scene,
+                      i < options->warmup ? NULL : results);
       if (!ok)
         break;
     }
 
+    results->process_ns = _cpu_ns(CLOCK_PROCESS_CPUTIME_ID) - start;
     results->gpu = gpu_timer_collect(results->rendered);
   }
-
-  if (!ok)
-    fprintf(stderr, "%s benchmark run failed\n", name);
 
   lf_state_fini(scene.leif);
   glfwDestroyWindow(window);
   return ok;
 }
 
-static void _print_mode(enum benchmark_mode_t   mode,
-                        const struct results_t *results, unsigned frames) {
-  bool        aligned = mode == LEIF_ALIGNED;
-  const char *unit = aligned ? "event" : "frame";
-  double      cpu_ms = (double)results->cpu_ns / 1e6;
-  double      area = (double)results->width * results->height * frames;
-  printf("\n%s\n", _mode_names[mode]);
-  if (aligned)
-    printf("  UI passes      %u total, %u follow-ups, %.3f passes/event\n",
-           results->passes, results->passes - frames,
-           (double)results->passes / frames);
+static bool _run_gpui(const struct options_t *options,
+                      struct results_t       *results) {
+  char command[sizeof(RUNARA_FONT_PATH) + 96];
+  int  length =
+      snprintf(command, sizeof(command),
+               "sh gpui/run.sh %s %u %u '" RUNARA_FONT_PATH "'",
+               scene_names[options->scene], options->frames, options->warmup);
+  if (length < 0 || (size_t)length >= sizeof(command))
+    return false;
 
-  printf("  CPU thread     %10.3f ms total  %9.3f ms/%s\n"
-         "  %s wall     %10.3f ms total  %9.3f ms/%s\n",
-         cpu_ms, cpu_ms / frames, unit, aligned ? "Event" : "Frame",
-         results->wall_ms, results->wall_ms / frames, unit);
-  if (results->gpu.available) {
-    double gpu_ms = results->gpu.total_ns / 1e6;
-    printf("  GPU render     %10.3f ms total  %9.5f ms/%s (%u frames timed)\n",
-           gpu_ms, gpu_ms / frames, unit, results->gpu.samples);
-  } else {
-    puts("  GPU render      unavailable (incomplete or unsupported timer "
-         "queries)");
-  }
+  FILE *pipe = popen(command, "r");
+  if (!pipe)
+    return false;
 
-  printf("  Redraws        %u full, %u partial, %u skipped\n"
-         "  Redrawn area   %5.1f%% of framebuffer pixels across all %ss\n",
-         results->rendered - results->partial, results->partial,
-         results->passes - results->rendered,
-         100.0 * (double)results->pixels / area, unit);
+  int fields = fscanf(
+      pipe, "GPUI %u %u %u %" SCNu64 " %lf %u %lf %" SCNu64, &results->width,
+      &results->height, &results->passes, &results->cpu_ns, &results->wall_ms,
+      &results->gpu.samples, &results->gpu.total_ns, &results->process_ns);
+  if (pclose(pipe) != 0 || fields != 8 || results->passes != options->frames)
+    return false;
+
+  results->rendered = results->passes;
+  results->gpu.available = results->gpu.samples == results->passes;
+  return true;
 }
 
-static void _print_delta(const char *name, double value, double reference) {
-  printf("  %-12s  %+10.3f ms", name, value - reference);
-  if (reference > 0)
-    printf("  (%+.1f%%)", 100.0 * (value / reference - 1.0));
+static void _add_results(struct results_t *sum, const struct results_t *part) {
+  sum->cpu_ns += part->cpu_ns;
+  sum->process_ns += part->process_ns;
+  sum->wall_ms += part->wall_ms;
+  sum->gpu.available =
+      (!sum->passes || sum->gpu.available) && part->gpu.available;
+  sum->gpu.total_ns += part->gpu.total_ns;
+  sum->gpu.samples += part->gpu.samples;
+  sum->passes += part->passes;
+  sum->rendered += part->rendered;
+  sum->partial += part->partial;
+  sum->pixels += part->pixels;
+  sum->width = part->width;
+  sum->height = part->height;
+}
+
+static void _metric(const char *name, double leif, double gpui,
+                    unsigned events) {
+  double scale = 1.0 / (1000.0 * events);
+  printf("  %-15s %12.3f %12.3f", name, leif * scale, gpui * scale);
+  if (gpui > 0)
+    printf("  %+8.1f%%", 100.0 * (leif / gpui - 1.0));
 
   putchar('\n');
 }
 
-static void _print_comparison(enum benchmark_mode_t   mode,
-                              const struct results_t *value,
-                              enum benchmark_mode_t   baseline,
-                              const struct results_t *reference) {
-  printf("\n%s minus %s (negative means lower time)\n", _mode_names[mode],
-         _mode_names[baseline]);
-  if (_compare_gpui) {
-    puts("  Only GPU render passes are compared. Event loops account for "
-         "presentation waits and CPU work differently.");
-  } else {
-    _print_delta("CPU thread", (double)value->cpu_ns / 1e6,
-                 (double)reference->cpu_ns / 1e6);
-    _print_delta("Frame wall", value->wall_ms, reference->wall_ms);
-  }
-
-  if (value->gpu.available && reference->gpu.available)
-    _print_delta("GPU render", value->gpu.total_ns / 1e6,
-                 reference->gpu.total_ns / 1e6);
+static void _print_comparison(const char *name, const struct comparison_t *pair,
+                              unsigned events) {
+  const struct results_t *leif = &pair->leif, *gpui = &pair->gpui;
+  printf("\n%s (%u events)\n", name, events);
+  printf("  %-15s %12s %12s %10s\n", "us/event", "Leif", "GPUI", "Leif delta");
+  _metric("CPU thread", leif->cpu_ns, gpui->cpu_ns, events);
+  _metric("CPU process", leif->process_ns, gpui->process_ns, events);
+  if (leif->gpu.available && gpui->gpu.available)
+    _metric("GPU render", leif->gpu.total_ns, gpui->gpu.total_ns, events);
   else
-    puts("  GPU render    unavailable");
+    printf("  GPU render unavailable (timed %u/%u Leif, %u/%u GPUI)\n",
+           leif->gpu.samples, leif->rendered, gpui->gpu.samples,
+           gpui->rendered);
+
+  printf("  Callback wall time (ms/event)    Leif %.3f    GPUI %.3f\n",
+         leif->wall_ms / events, gpui->wall_ms / events);
+  printf("  Leif passes %u (follow-ups %u), %u full, %u partial, %u skipped, "
+         "%.1f%% pixels/event\n",
+         leif->passes, leif->passes - events, leif->rendered - leif->partial,
+         leif->partial, leif->passes - leif->rendered,
+         100.0 * leif->pixels / ((double)events * leif->width * leif->height));
+  fflush(stdout);
 }
 
 int main(int argc, char **argv) {
   struct options_t options;
   if (!_parse_options(argc, argv, &options)) {
-    fprintf(stderr,
-            "Usage: %s [--scene messy|aligned] [-renderer gl|vk] [--frames "
-            "1-10000] "
-            "[--warmup 0-10000]\n",
-            argv[0]);
+    fputs("Invalid arguments. Try 'benchmark.sh --help'.\n", stderr);
     return 2;
   }
 
-  glfwSetErrorCallback(_glfw_error);
-  if (!glfwInit())
+  if (system("sh gpui/run.sh --build") != 0)
     return 1;
 
-  if (options.aligned) {
-    struct results_t aligned = {0};
-    bool             ok = _run(&options, LEIF_ALIGNED, &aligned);
-    glfwTerminate();
-    if (!ok)
+  glfwSetErrorCallback(_glfw_error);
+  bool                all = options.scene == SCENE_COUNT;
+  struct comparison_t total = {0};
+  printf("Leif + Runara %s (damage) vs GPUI 0.3.0 (wgpu), 1280x720, %u warmup "
+         "per scene\n",
+         options.vulkan ? "Vulkan" : "OpenGL", options.warmup);
+  puts("Negative deltas mean lower Leif time. Process CPU includes event loops "
+       "and driver threads.");
+  puts("GPU timing excludes presentation. Skips and follow-ups count toward "
+       "the triggering event.");
+  puts("GPUI receives one refresh per event. Callback wall time includes "
+       "presentation waits and excludes time between callbacks.");
+  fflush(stdout);
+  int first = all ? 0 : options.scene;
+  int end = all ? SCENE_COUNT : first + 1;
+  for (int i = first; i < end; i++) {
+    options.scene = i;
+    struct comparison_t pair = {0};
+    fprintf(stderr, "Running %s (%u events per framework)\n", scene_names[i],
+            options.frames);
+    if (!glfwInit())
       return 1;
 
-    printf("Aligned scene (%s, %ux%u, %u measured events)\n",
-           options.vulkan ? "Vulkan" : "OpenGL", aligned.width, aligned.height,
-           options.frames);
-    _print_mode(LEIF_ALIGNED, &aligned, options.frames);
-    return 0;
+    bool ok = _run(&options, &pair.leif);
+    glfwTerminate();
+    if (!ok || !_run_gpui(&options, &pair.gpui)) {
+      fprintf(stderr, "%s failed for %s\n", ok ? "GPUI" : "Leif",
+              scene_names[i]);
+      return 1;
+    }
+
+    if (pair.leif.width != pair.gpui.width ||
+        pair.leif.height != pair.gpui.height) {
+      fputs("Framebuffer dimensions differed between benchmark runs\n", stderr);
+      return 1;
+    }
+
+    _print_comparison(scene_names[i], &pair, options.frames);
+    _add_results(&total.leif, &pair.leif);
+    _add_results(&total.gpui, &pair.gpui);
   }
 
-  struct results_t damaged = {0}, full = {0};
-  bool             ok = _run(&options, LEIF_DAMAGED, &damaged) &&
-            _run(&options, LEIF_FULL, &full);
-  glfwTerminate();
-  if (!ok)
-    return 1;
-
-  if (damaged.width != full.width || damaged.height != full.height) {
-    fputs("Framebuffer dimensions differed between benchmark runs\n", stderr);
-    return 1;
-  }
-
-  printf("Messy scene (%s, %ux%u, %u measured frames per mode)\n",
-         options.vulkan ? "Vulkan" : "OpenGL", full.width, full.height,
-         options.frames);
-  _print_mode(LEIF_DAMAGED, &damaged, options.frames);
-  _print_mode(LEIF_FULL, &full, options.frames);
-  _print_comparison(LEIF_DAMAGED, &damaged, LEIF_FULL, &full);
+  if (all)
+    _print_comparison("All scenes", &total, SCENE_COUNT * options.frames);
 
   return 0;
 }

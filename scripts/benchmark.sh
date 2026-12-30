@@ -1,19 +1,25 @@
 #!/bin/sh
 set -eu
 
-cd "$(dirname "$0")/../profiling"
-case "${1-}" in
-  -h|--help)
-    printf '%s\n' 'Usage: benchmark.sh [--scene messy|aligned] [-renderer gl|vk] [--frames N] [--warmup N]' \
-      'The default messy scene compares Leif damage and full redraws.' \
-      'The aligned scene measures UI passes, redraws and timing for centered buttons in a blocking loop.' \
-      'For aligned, --frames and --warmup count input events, including all UI work per event.' \
-      'Set RUNARA_AUDIT=1 to build the local checkout in profiling/.cache/runara-audit.' \
-      'Defaults are OpenGL, 600 measured frames and 120 warmup frames per mode.'
-    exit 0
-    ;;
-esac
+for arg in "$@"; do
+  case "$arg" in
+    -h|--help)
+      cat <<'HELP'
+Usage: benchmark.sh [OPTIONS]
+Options:
+  -h, --help           Show this help and exit
+  -s, --scene NAME     Select messy (default), aligned, scrolling, wrapping,
+                       zoom, typing, clipping, sparse, colors or all
+  -r, --renderer API   Select gl (default) or vk
+  -f, --frames N       Measure N events per scene (default 600)
+  -w, --warmup N       Warm up for N events per scene (default 120)
+HELP
+      exit 0
+      ;;
+  esac
+done
 
+cd "$(dirname "$0")/../profiling"
 export CC="${CC:-cc}"
 mkdir -p .cache
 if [ "${RUNARA_AUDIT:-0}" = 1 ]; then
