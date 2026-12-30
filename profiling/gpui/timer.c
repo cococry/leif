@@ -1,5 +1,9 @@
+#define GL_GLEXT_PROTOTYPES
+#include <EGL/egl.h>
+#include <GL/gl.h>
 #include <vulkan/vk_layer.h>
 
+#include <dlfcn.h>
 #include <stdbool.h>
 #include <stdlib.h>
 #include <string.h>
@@ -20,6 +24,16 @@ static unsigned                  _capacity, _passes, _presents;
 static VkImage                   _output;
 static unsigned                  _starts, _ends;
 static bool                      _invalid;
+static EGLDisplay                _display;
+static EGLContext                _context;
+static EGLSurface                _surface;
+static GLuint                   *_queries;
+
+static void _draw_buffers(GLsizei count, const GLenum *buffers);
+static void _flush(void);
+static __eglMustCastToProperFunctionPointerType _gl_proc(const char *name);
+static bool                                     _gl_begin(unsigned frames);
+static unsigned _gl_collect(unsigned frames, double *ns);
 
 static VkResult _create_instance(const VkInstanceCreateInfo  *info,
                                  const VkAllocationCallbacks *allocator,
@@ -39,6 +53,91 @@ static void     _end(VkCommandBuffer command);
 static VkResult _submit(VkQueue queue, const VkPresentInfoKHR *info);
 static PFN_vkVoidFunction _get_device(VkDevice device, const char *name);
 static PFN_vkVoidFunction _get_instance(VkInstance instance, const char *name);
+
+static void _draw_buffers(GLsizei count, const GLenum *buffers) {
+  if (count == 1 && *buffers == GL_BACK) {
+    glDrawBuffer(GL_BACK);
+    if (_queries) {
+      _presents++;
+      if (_ends != _presents || _starts != _presents)
+        _invalid = true;
+    }
+
+    return;
+  }
+
+  glDrawBuffers(count, buffers);
+  if (!_queries || count != 1 || *buffers != GL_COLOR_ATTACHMENT0)
+    return;
+
+  if (_ends != _presents || _presents >= _capacity) {
+    _invalid = true;
+  } else if (_starts == _presents) {
+    glBeginQuery(GL_TIME_ELAPSED, _queries[_starts++]);
+  }
+}
+
+static void _flush(void) {
+  if (_queries && _starts > _ends) {
+    glEndQuery(GL_TIME_ELAPSED);
+    _ends++;
+  }
+
+  glFlush();
+}
+
+static __eglMustCastToProperFunctionPointerType _gl_proc(const char *name) {
+  if (!strcmp(name, "glDrawBuffers") && eglQueryAPI() == EGL_OPENGL_API) {
+    _context = eglGetCurrentContext();
+    _display = eglGetCurrentDisplay();
+    _surface = eglGetCurrentSurface(EGL_DRAW);
+    return (__eglMustCastToProperFunctionPointerType)_draw_buffers;
+  }
+
+  if (!strcmp(name, "glFlush"))
+    return _flush;
+
+  return eglGetProcAddress(name);
+}
+
+static bool _gl_begin(unsigned frames) {
+  if (!_context || !eglMakeCurrent(_display, _surface, _surface, _context))
+    return false;
+
+  GLint bits = 0;
+  glGetQueryiv(GL_TIME_ELAPSED, GL_QUERY_COUNTER_BITS, &bits);
+  if (bits > 0) {
+    _queries = calloc(frames, sizeof(*_queries));
+    if (_queries)
+      glGenQueries(frames, _queries);
+  }
+
+  bool ok = _queries && glGetError() == GL_NO_ERROR;
+  return eglMakeCurrent(_display, EGL_NO_SURFACE, EGL_NO_SURFACE,
+                        EGL_NO_CONTEXT) &&
+         ok;
+}
+
+static unsigned _gl_collect(unsigned frames, double *ns) {
+  if (!eglMakeCurrent(_display, _surface, _surface, _context))
+    return 0;
+
+  bool ok = !_invalid && _presents == frames && _ends == frames;
+  for (unsigned i = 0; ok && i < frames; i++) {
+    GLuint64 elapsed = 0;
+    glGetQueryObjectui64v(_queries[i], GL_QUERY_RESULT, &elapsed);
+    *ns += elapsed;
+  }
+
+  glDeleteQueries(frames, _queries);
+  free(_queries);
+  _queries = NULL;
+  ok = ok && glGetError() == GL_NO_ERROR;
+  if (!eglMakeCurrent(_display, EGL_NO_SURFACE, EGL_NO_SURFACE, EGL_NO_CONTEXT))
+    return 0;
+
+  return ok ? frames : 0;
+}
 
 static VkResult _create_instance(const VkInstanceCreateInfo  *info,
                                  const VkAllocationCallbacks *allocator,
@@ -218,22 +317,32 @@ vkNegotiateLoaderLayerInterfaceVersion(VkNegotiateLayerInterface *v) {
   return VK_SUCCESS;
 }
 
-void gpui_timer_start(unsigned frames) {
+void *__wrap_dlsym(void *handle, const char *name) {
+  if (!strcmp(name, "eglGetProcAddress") && getenv("LEIF_GPUI_GL"))
+    return (void *)_gl_proc;
+
+  return dlsym(handle, name);
+}
+
+bool gpui_timer_start(unsigned frames) {
   _capacity = frames;
+  if (getenv("LEIF_GPUI_GL"))
+    return _gl_begin(frames);
+
   VkQueryPoolCreateInfo info = {.sType =
                                     VK_STRUCTURE_TYPE_QUERY_POOL_CREATE_INFO,
                                 .queryType = VK_QUERY_TYPE_TIMESTAMP,
                                 .queryCount = frames * 2};
-  if (_device && _mask &&
-      DEVICE_PROC(CreateQueryPool)(_device, &info, NULL, &_pool) != VK_SUCCESS)
-    _pool = NULL;
+  return _device && _mask &&
+         DEVICE_PROC(CreateQueryPool)(_device, &info, NULL, &_pool) ==
+             VK_SUCCESS;
 }
 
 unsigned gpui_timer_collect(double *ns) {
   unsigned frames = _capacity;
   _capacity = 0;
-  if (!_pool)
-    return _device && _presents != frames ? UINT32_MAX : 0;
+  if (_queries)
+    return _gl_collect(frames, ns);
 
   bool presented = _presents == frames;
   bool ok = DEVICE_PROC(DeviceWaitIdle)(_device) == VK_SUCCESS && !_invalid &&

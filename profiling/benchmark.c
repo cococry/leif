@@ -516,10 +516,13 @@ static bool _run(const struct options_t *options, struct results_t *results) {
       lf_cursor_pos_event(scene.leif, scene.width * 0.5f, scene.height * 0.5f);
 
     unsigned passes = options->scene == ALIGNED ? ALIGNED_MAX_PASSES : 1;
-    gpu_timer_init(scene.runara, options->vulkan, options->frames * passes);
+    unsigned capacity = options->frames * passes;
+    ok = gpu_timer_init(scene.runara, options->vulkan, capacity);
+    if (!ok)
+      fputs("Cannot initialize Leif hardware GPU timing\n", stderr);
 
     uint64_t start = 0;
-    for (unsigned i = 0; i < options->warmup + options->frames; i++) {
+    for (unsigned i = 0; ok && i < options->warmup + options->frames; i++) {
       if (i == options->warmup)
         start = _cpu_ns(CLOCK_PROCESS_CPUTIME_ID);
 
@@ -542,6 +545,11 @@ static bool _run(const struct options_t *options, struct results_t *results) {
 
     results->process_ns = _cpu_ns(CLOCK_PROCESS_CPUTIME_ID) - start;
     results->gpu = gpu_timer_collect(results->rendered);
+    if (ok && (!results->gpu.available ||
+               (results->rendered && !results->gpu.total_ns))) {
+      fputs("Incomplete Leif GPU timings\n", stderr);
+      ok = false;
+    }
   }
 
   lf_state_fini(scene.leif);
@@ -554,8 +562,9 @@ static bool _run_gpui(const struct options_t *options,
   char command[sizeof(RUNARA_FONT_PATH) + 96];
   int  length =
       snprintf(command, sizeof(command),
-               "sh gpui/run.sh %s %u %u '" RUNARA_FONT_PATH "'",
-               scene_names[options->scene], options->frames, options->warmup);
+               "sh gpui/run.sh %s %s %u %u '" RUNARA_FONT_PATH "'",
+               options->vulkan ? "vk" : "gl", scene_names[options->scene],
+               options->frames, options->warmup);
   if (length < 0 || (size_t)length >= sizeof(command))
     return false;
 
@@ -638,8 +647,8 @@ int main(int argc, char **argv) {
   glfwSetErrorCallback(_glfw_error);
   bool                all = options.scene == SCENE_COUNT;
   struct comparison_t total = {0};
-  printf("Leif + Runara %s (damage) vs GPUI 0.3.0 (wgpu), 1280x720, %u warmup "
-         "per scene\n",
+  printf("Leif + Runara (damage) vs GPUI 0.3.0 (wgpu), both %s, 1280x720, %u "
+         "warmup per scene\n",
          options.vulkan ? "Vulkan" : "OpenGL", options.warmup);
   puts("Negative deltas mean lower Leif time. Process CPU includes event loops "
        "and driver threads.");

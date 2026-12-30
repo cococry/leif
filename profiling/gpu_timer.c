@@ -1,3 +1,4 @@
+#define _GNU_SOURCE
 #define GLFW_INCLUDE_NONE
 #include <GL/gl.h>
 #include <GL/glext.h>
@@ -5,6 +6,7 @@
 
 #include "gpu_timer.h"
 
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 
@@ -32,6 +34,7 @@ static rn_result_t (*_gl_present_impl)(void *, uint32_t, uint32_t,
 static void APIENTRY _gl_clear(GLbitfield mask);
 static rn_result_t   _gl_present(void *user, uint32_t width, uint32_t height,
                                  const struct rn_damage_t *damage);
+static bool          _hardware(const char *name, bool cpu);
 static bool          _gl_init(void);
 static bool          _vk_init(struct rn_state_t *runara);
 static bool          _vk_read(unsigned frame, double *elapsed);
@@ -52,7 +55,24 @@ static rn_result_t _gl_present(void *user, uint32_t width, uint32_t height,
   return _gl_present_impl(user, width, height, damage);
 }
 
+static bool _hardware(const char *name, bool cpu) {
+  if (!name || !*name)
+    return false;
+
+  if (cpu || strcasestr(name, "llvmpipe") || strcasestr(name, "softpipe") ||
+      strcasestr(name, "swrast") || strcasestr(name, "swiftshader") ||
+      strcasestr(name, "software rasterizer")) {
+    fprintf(stderr, "Leif selected software rendering on %s\n", name);
+    return false;
+  }
+
+  return setenv("LEIF_BENCH_GPU", name, 1) == 0;
+}
+
 static bool _gl_init(void) {
+  if (!_hardware((const char *)glGetString(GL_RENDERER), false))
+    return false;
+
   PFNGLGETQUERYIVPROC query_bits =
       (PFNGLGETQUERYIVPROC)glfwGetProcAddress("glGetQueryiv");
   PFNGLGENQUERIESPROC gen_queries =
@@ -105,6 +125,10 @@ static bool _vk_init(struct rn_state_t *runara) {
 
   VkPhysicalDeviceProperties props;
   vkGetPhysicalDeviceProperties(handles.physical_device, &props);
+  if (!_hardware(props.deviceName,
+                 props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU))
+    return false;
+
   _timer.device = handles.device;
   _timer.period = props.limits.timestampPeriod;
   _timer.mask = bits < 64 ? (UINT64_C(1) << bits) - 1 : UINT64_MAX;
@@ -163,10 +187,11 @@ void gpu_gl_end_query(void) {
   }
 }
 
-void gpu_timer_init(struct rn_state_t *runara, bool vulkan, unsigned frames) {
+bool gpu_timer_init(struct rn_state_t *runara, bool vulkan, unsigned frames) {
   _timer = (struct gpu_timer_t){.frames = frames, .vulkan = vulkan};
   _timer.recorded = calloc(frames, sizeof(*_timer.recorded));
   _timer.valid = _timer.recorded && (vulkan ? _vk_init(runara) : _gl_init());
+  return _timer.valid;
 }
 
 void gpu_timer_begin(unsigned frame) {

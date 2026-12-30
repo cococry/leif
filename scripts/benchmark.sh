@@ -10,7 +10,7 @@ Options:
   -h, --help           Show this help and exit
   -s, --scene NAME     Select messy (default), aligned, scrolling, wrapping,
                        zoom, typing, clipping, sparse, colors or all
-  -r, --renderer API   Select gl (default) or vk
+  -r, --renderer API   Use gl (default) or vk for both frameworks
   -f, --frames N       Measure N events per scene (default 600)
   -w, --warmup N       Warm up for N events per scene (default 120)
 HELP

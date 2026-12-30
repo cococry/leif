@@ -18,4 +18,5 @@ fn main() {
     let target = std::env::var("CARGO_TARGET_DIR").unwrap();
     println!("cargo:rustc-link-search=native={target}/layer");
     println!("cargo:rustc-link-lib=gpui_timer");
+    println!("cargo:rustc-link-arg=-Wl,--wrap=dlsym");
 }

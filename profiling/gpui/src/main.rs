@@ -23,7 +23,7 @@ struct Node {
 
 unsafe extern "C" {
     fn scrolling_layout(frame: u32) -> *const Node;
-    fn gpui_timer_start(frames: u32);
+    fn gpui_timer_start(frames: u32) -> bool;
     fn gpui_timer_collect(ns: *mut f64) -> u32;
 }
 
@@ -130,7 +130,11 @@ impl Benchmark {
 
             view.update(cx, |this, cx| {
                 if this.frame == this.warmup {
-                    unsafe { gpui_timer_start(this.frames) };
+                    if !unsafe { gpui_timer_start(this.frames) } {
+                        eprintln!("GPUI could not initialize GPU timing on the requested backend");
+                        std::process::exit(1);
+                    }
+
                     this.process_start = cpu_ns(libc::CLOCK_PROCESS_CPUTIME_ID);
                 }
 
@@ -152,7 +156,11 @@ impl Benchmark {
             let process = cpu_ns(libc::CLOCK_PROCESS_CPUTIME_ID) - self.process_start;
             let mut gpu_ns = 0.;
             let samples = unsafe { gpui_timer_collect(&mut gpu_ns) };
-            assert_ne!(samples, u32::MAX, "GPUI presentation count mismatch");
+            if samples != self.frames || gpu_ns <= 0. {
+                eprintln!("GPUI GPU timing or presentation count mismatch");
+                std::process::exit(1);
+            }
+
             println!(
                 "GPUI 1280 720 {} {} {} {} {} {process}",
                 self.frames, self.cpu_ns, self.wall_ms, samples, gpu_ns
@@ -221,6 +229,21 @@ fn main() {
             ..Default::default()
         };
         let opening = cx.open_window(options, move |window, cx| {
+            let gpu = window
+                .gpu_specs()
+                .expect("missing GPUI adapter information");
+            if gpu.is_software_emulated {
+                eprintln!("GPUI selected software rendering on {}", gpu.device_name);
+                std::process::exit(1);
+            }
+
+            if let Ok(expected) = std::env::var("LEIF_BENCH_GPU")
+                && gpu.device_name != expected
+            {
+                eprintln!("GPU mismatch: Leif {expected}, GPUI {}", gpu.device_name);
+                std::process::exit(1);
+            }
+
             window.set_window_title("GPUI profiling");
             cx.new(|cx| {
                 Benchmark::schedule(window, cx);
