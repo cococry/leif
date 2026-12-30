@@ -166,6 +166,9 @@ static bool _build_benchmark(void) {
   Nob_Cmd     cmd = {0};
   nob_cmd_append(&cmd, cc ? cc : "cc", "-std=c11", "-O3", "-DNDEBUG",
                  "-Wall", "-Wextra", "-D_POSIX_C_SOURCE=200809L", "-I..");
+#ifdef RUNARA_AUDIT
+  nob_cmd_append(&cmd, "-DRUNARA_AUDIT");
+#endif
   nob_cmd_append(&cmd, "-I" RUNARA "/include", "-isystem", NUKLEAR,
                  "-DRUNARA_FONT_PATH=\"" RUNARA "/examples/"
                  "IosevkaNerdFont-Regular.ttf\"");

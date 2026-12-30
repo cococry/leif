@@ -166,7 +166,7 @@ rn_result_t messy_draw_rect(struct rn_state_t       *runara,
                             struct rn_rect_t rect, float radius,
                             uint32_t color) {
   struct rn_color_t tint = messy_color(color);
-#ifdef RN_HAS_ROUNDED_RECT
+#ifdef RUNARA_AUDIT
   (void)marker;
   return rn_draw_rect_rounded(runara, rect, radius, tint);
 #else

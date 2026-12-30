@@ -17,7 +17,7 @@
 #define LEIF_IMPLEMENTATION
 #include "leif.h"
 
-#ifndef RN_HAS_ROUNDED_RECT
+#ifndef RUNARA_AUDIT
 /* the dedicated texture pipeline is used for rounded backgrounds. */
 #define ROUNDED_FRAGMENT(pixel)                                                \
   "void main() {\n"                                                            \
@@ -281,7 +281,7 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
       .gl_load_proc = vulkan ? NULL : gpu_gl_load_proc,
       .vk_options = vulkan ? &vk : NULL,
       .log.quiet = true,
-#ifndef RN_HAS_ROUNDED_RECT
+#ifndef RUNARA_AUDIT
       .shader_fragment_dedicated_src = vulkan ? _rounded_vk : _rounded_gl,
 #endif
   };
@@ -341,7 +341,7 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
   if (result == RN_OK && damaged)
     result = rn_damage_target_set(rn, target);
 
-#ifndef RN_HAS_ROUNDED_RECT
+#ifndef RUNARA_AUDIT
   if (result == RN_OK) {
     const uint8_t white[] = {255, 255, 255, 255};
     result = rn_image_dedicated(rn, 1, 1, white, sizeof(white),
