@@ -2646,17 +2646,15 @@ static bool _lf_damage_add(struct lf_state_t *state, struct lf_rect_t rect) {
 }
 
 static bool _lf_calculate_damage(struct lf_state_t *state) {
-  bool valid = state->frame_valid;
+  bool   valid = state->frame_valid;
+  size_t prefix = 0;
   state->reuse_text = true;
 
   if (valid && state->draw_cmds_num == state->previous_cmds_num) {
-    size_t i = 0;
-
-    /* same-number-of-draw-commands loop, evaluates if we can take the fast path
-     * for color-only changes. */
-    for (; i < state->draw_cmds_num; i++) {
-      struct lf_draw_command_t       *current = &state->draw_cmds[i];
-      const struct lf_draw_command_t *previous = &state->previous_cmds[i];
+    /* same-number-of-draw-commands fast path */ 
+    for (; prefix < state->draw_cmds_num; prefix++) {
+      struct lf_draw_command_t       *current = &state->draw_cmds[prefix];
+      const struct lf_draw_command_t *previous = &state->previous_cmds[prefix];
 
       /* a draw command changed, we cannot take the fast path, so break. */
       if (!_lf_command_geometry_matches(current, previous) ||
@@ -2671,29 +2669,33 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
                               previous->data.rect.content))))
         break;
 
-      if (current->color != previous->color &&
-          (_lf_background_visibility_changed(state, current, previous) ||
-           !_lf_damage_add(state, previous->paint_bounds)))
-        break;
-
-      /* because we established that the draw commands match, we can reuse the
-       * previous bounds. the current frame's commands are freshly constructed,
-       * so their paint_bounds are zero before this. */
-      current->paint_bounds = previous->paint_bounds;
-
       if (state->alignment_interactions &&
           current->type == LF_DRAW_COMMAND_CONTAINER &&
           (current->data.rect.id.key != previous->data.rect.id.key ||
            current->data.rect.id.ordinal != previous->data.rect.id.ordinal))
         break;
+
+      /* fastest path, only color changed, so only add one damage rect */
+      if (current->color != previous->color) {
+        /* if the background visibility changed (meaning fully transparent to
+         * colored or vise versa), we still need to recalculate paint bounds
+         * unfortunately */
+        if (_lf_background_visibility_changed(state, current, previous))
+          break;
+
+        if (!_lf_damage_add(state, previous->paint_bounds)) {
+          valid = false;
+          break;
+        }
+      }
+
+      /* we know that the bounds did not change, so initialize the current paint
+       * bounds with the old bounds */
+      current->paint_bounds = previous->paint_bounds;
     }
 
-    /* if we went through all draw commands without breaking due to a changed
-     * element, this means that we can stop here. */
-    if (i == state->draw_cmds_num)
+    if (prefix == state->draw_cmds_num)
       return true;
-
-    state->damage.count = 0;
   }
 
   struct lf_clip_scope_t
@@ -2711,7 +2713,28 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
 
   state->remember_frame = true;
 
-  for (size_t i = 0; i < count; i++) {
+  /* only ancestors of the first mismatch can still clip the remaining
+   * commands. their clips are identical in both frames. */
+  for (size_t i = 0; i < prefix; i++) {
+    const struct lf_draw_command_t *command = &state->draw_cmds[i];
+    if (command->type != LF_DRAW_COMMAND_CONTAINER)
+      continue;
+
+    if (command->data.rect.end_index <= prefix) {
+      i = command->data.rect.end_index - 1;
+      continue;
+    }
+
+    _lf_command_clip(command, i, current_scopes, &current_depth, canvas_clip);
+  }
+
+  if (current_depth) {
+    memcpy(previous_scopes, current_scopes,
+           current_depth * sizeof(*current_scopes));
+    previous_depth = current_depth;
+  }
+
+  for (size_t i = prefix; i < count; i++) {
     struct lf_draw_command_t *current =
         i < state->draw_cmds_num ? &state->draw_cmds[i] : NULL;
     const struct lf_draw_command_t *previous =
