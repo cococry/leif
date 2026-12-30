@@ -3,9 +3,8 @@
 #include <GLFW/glfw3.h>
 #include <GLFW/glfw3native.h>
 
-#include "aligned.h"
+#include "scenes.h"
 #include "gpu_timer.h"
-#include "messy.h"
 #include "runara/opengl.h"
 
 #include <errno.h>
@@ -47,6 +46,7 @@ struct scene_t {
   struct rn_state_t      *runara;
   GLFWwindow             *window;
   uint32_t                width, height;
+  void                   *fonts[ZOOM_MAX + 1];
   double                  animation_time;
   bool                    draw_failed, vulkan;
   bool                    hover_correct;
@@ -71,6 +71,8 @@ static void        _rounded_rect(void *user, float x, float y, float width,
                                  float height, float radius, uint32_t color);
 static bool        _initialize_scene(struct scene_t *scene, GLFWwindow *window,
                                      bool vulkan, enum benchmark_mode_t mode);
+static void        _node(struct scene_t *scene, const struct scene_node *nodes,
+                         unsigned i, unsigned hovered);
 static bool _frame(struct scene_t *scene, unsigned frame,
                    enum benchmark_mode_t mode, bool *rendered);
 static uint64_t _thread_cpu_ns(void);
@@ -305,8 +307,68 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
   }
 
   lf_use_font(scene->leif, font);
-  lf_set_clear_color(scene->leif, MESSY_CLEAR_COLOR);
+  lf_set_clear_color(scene->leif, 0x181818ff);
   return true;
+}
+
+static void _node(struct scene_t *scene, const struct scene_node *nodes,
+                  unsigned i, unsigned hovered) {
+  struct lf_state_t       *leif = scene->leif;
+  const struct scene_node *node = &nodes[i];
+  lf_set_next_style(
+      leif,
+      (struct lf_style_t){
+          .fixed_width = node->width,
+          .fixed_height = node->height,
+          .sizing = i ? LF_SIZING_FIT_CONTENT : LF_SIZING_FIT_PARENT,
+          .direction = node->column ? LF_LAYOUT_VERTICAL : LF_LAYOUT_HORIZONTAL,
+          .alignment = node->center
+                           ? LF_ALIGNMENT_HORZ_CENTER | LF_ALIGNMENT_VERT_CENTER
+                           : LF_ALIGNMENT_HORZ_START | LF_ALIGNMENT_VERT_START,
+          .margin_left = node->margin_left,
+          .margin_right = node->margin_right,
+          .margin_top = node->margin_top,
+          .margin_bottom = node->margin_bottom,
+          .padding_left = node->padding_left,
+          .padding_right = node->padding_right,
+          .padding_top = node->padding_top,
+          .padding_bottom = node->padding_bottom,
+          .color = node->color,
+          .text_color = node->text_color,
+          .corner_radius = node->radius,
+          .animated = node->animation_id != 0,
+          .animation_id = node->animation_id,
+          .animation_time = 0.15f,
+      });
+
+  if (node->button_id) {
+    struct lf_button_options_t button = {.id = node->button_id};
+    struct lf_interaction_t    interaction =
+        lf_button_ex(leif, node->label, &button);
+    if (interaction.hovered != (node->button_id == hovered))
+      scene->hover_correct = false;
+
+    return;
+  }
+
+  if (node->label) {
+    if (node->font_size)
+      lf_use_font(leif, scene->fonts[node->font_size]);
+
+    lf_text(leif, node->label);
+    return;
+  }
+
+  if (i)
+    lf_div(leif);
+  else
+    lf_begin(leif);
+
+  for (unsigned j = i + 1; j < node->end; j = nodes[j].end)
+    _node(scene, nodes, j, hovered);
+
+  if (i)
+    lf_div_end(leif);
 }
 
 static bool _frame(struct scene_t *scene, unsigned frame,
@@ -315,10 +377,12 @@ static bool _frame(struct scene_t *scene, unsigned frame,
   bool               damaged = mode != LEIF_FULL;
   struct lf_state_t *leif = scene->leif;
   scene->animation_time = (double)frame / 60.0;
-  if (mode == LEIF_ALIGNED)
-    scene->hover_correct = aligned_scene(leif, frame);
-  else
-    messy_scene(leif, frame);
+  int kind = mode == LEIF_ALIGNED ? ALIGNED : MESSY;
+  const struct scene_node *nodes = scene_layout(kind, frame);
+  unsigned step = frame % 8;
+  unsigned hovered = kind == ALIGNED && (step < 4 || step == 7) ? 55 : 0;
+  scene->hover_correct = true;
+  _node(scene, nodes, 0, hovered);
 
   if (!damaged)
     lf_invalidate_frame(leif);

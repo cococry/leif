@@ -132,16 +132,18 @@ static bool _build_benchmark(void) {
   if (!_build_runara())
     return false;
 
-  const char *sources[] = {"benchmark.c", "aligned.c", "messy.c",
-                           "gpu_timer.c"};
+  const char *sources[] = {"benchmark.c", "aligned.c", "scrolling.c",
+                           "messy.c",     "scenes.c",  "gpu_timer.c"};
   const char *inputs[] = {
       "nob.c",
       "../third_party/nob.h",
       "benchmark.c",
       "aligned.c",
-      "aligned.h",
+      "scenes.h",
+      "scrolling.c",
+      "scrolling.h",
       "messy.c",
-      "messy.h",
+      "scenes.c",
       "gpu_timer.c",
       "gpu_timer.h",
       "../leif.h",
