@@ -164,3 +164,68 @@ This benchmark environment was used for the sample:
 | Build configuration | Optimized release builds |
 | Warmup | 120 events per scene |
 | Measurements | 600 events per scene |
+
+
+### Captured profiling samples (ThinkPad X270)
+
+#### Average time per input event
+
+All times are in microseconds (µs). Lower is better.
+
+| Renderer | UI thread CPU | Process CPU | GPU rendering |
+|---|---:|---:|---:|
+| leif + runara (OpenGL) | 1772.99 | 2032.52 | 636.70 |
+| GPUI (wgpu, OpenGL) | 6635.28 | 7038.91 | 1146.24 |
+| leif + runara (Vulkan) | 2013.75 | 2623.04 | 594.70 |
+| GPUI (wgpu, Vulkan) | 6071.55 | 6778.46 | 1344.77 |
+
+#### Time per input event by scene
+
+CPU and GPU reductions are relative to GPUI. CPU times cover the entire
+process. Negative reductions indicate that leif took longer than GPUI.
+
+##### OpenGL
+
+| Scene | leif CPU | GPUI CPU | leif GPU | GPUI GPU | CPU reduction | GPU reduction |
+|---|---:|---:|---:|---:|---:|---:|
+| Animated layouts | 1213.532 | 6609.688 | 113.398 | 1016.298 | 81.6% | 88.8% |
+| Aligned buttons | 1522.700 | 5392.230 | 120.393 | 976.000 | 71.8% | 87.7% |
+| Nested scrolling | 4085.140 | 13868.275 | 1033.001 | 1127.738 | 70.5% | 8.4% |
+| Text wrapping | 2496.759 | 5905.335 | 1185.100 | 1069.480 | 57.7% | -10.8% |
+| Text zoom | 1714.079 | 5128.009 | 477.957 | 823.063 | 66.6% | 41.9% |
+| Typing | 1114.414 | 5225.185 | 57.090 | 973.237 | 78.7% | 94.1% |
+| Nested clipping | 2191.926 | 4950.004 | 1276.825 | 1227.246 | 55.7% | -4.0% |
+| Sparse updates | 1452.828 | 8210.894 | 34.483 | 1551.287 | 82.3% | 97.8% |
+| Color changes | 2501.291 | 8060.596 | 1432.012 | 1551.811 | 69.0% | 7.7% |
+| All scenes | 2032.519 | 7038.913 | 636.695 | 1146.240 | 71.1% | 44.5% |
+
+##### Vulkan
+
+| Scene | leif CPU | GPUI CPU | leif GPU | GPUI GPU | CPU reduction | GPU reduction |
+|---|---:|---:|---:|---:|---:|---:|
+| Animated layouts | 1555.937 | 6085.628 | 118.216 | 1258.014 | 74.4% | 90.6% |
+| Aligned buttons | 2115.926 | 4896.785 | 180.928 | 1195.093 | 56.8% | 84.9% |
+| Nested scrolling | 4902.481 | 13190.658 | 1041.991 | 1295.432 | 62.8% | 19.6% |
+| Text wrapping | 3048.974 | 5866.269 | 1346.156 | 1196.037 | 48.0% | -12.6% |
+| Text zoom | 2361.154 | 4917.404 | 460.662 | 935.587 | 52.0% | 50.8% |
+| Typing | 1609.048 | 5111.053 | 61.475 | 977.290 | 68.5% | 93.7% |
+| Nested clipping | 2901.347 | 4945.625 | 1187.236 | 1408.810 | 41.3% | 15.7% |
+| Sparse updates | 2003.743 | 7975.383 | 59.552 | 1919.716 | 74.9% | 96.9% |
+| Color changes | 3108.763 | 8017.326 | 896.112 | 1916.955 | 61.2% | 53.3% |
+| All scenes | 2623.041 | 6778.459 | 594.703 | 1344.771 | 61.3% | 55.8% |
+
+This benchmark environment was used for the sample:
+
+|  |  |
+|---|---|
+| CPU | Intel(R) Core(TM) i5-6300U CPU @ 2.40GHz |
+| GPU | Intel HD Graphics 520 |
+| Driver | Mesa 26.2.5 |
+| OS | Void Linux, X11 |
+| Resolution | 1280 × 720 |
+| leif | 0692e7c |
+| runara | 5.10.2 |
+| GPUI | 0.3.0 (wgpu) |
+| Build configuration | Optimized release builds |
+| Warmup | 120 events per scene |
+| Measurements | 600 events per scene |
