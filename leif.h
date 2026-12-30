@@ -706,6 +706,8 @@ struct lf_draw_command_text_t {
   float            wrap_width;
   struct lf_size_t size;
   struct lf_size_t outer_size;
+  /* numbers of bytes when saving text, includes the \0 terminator. */
+  size_t copy_size;
 };
 
 struct lf_draw_command_rect_t {
@@ -2360,6 +2362,15 @@ static bool _lf_command_geometry_matches(const struct lf_draw_command_t *a,
          a->data.rect.corner_radius == b->data.rect.corner_radius;
 }
 
+static bool
+_lf_background_visibility_changed(const struct lf_state_t        *state,
+                                  const struct lf_draw_command_t *a,
+                                  const struct lf_draw_command_t *b) {
+  return a->type != LF_DRAW_COMMAND_TEXT &&
+         _lf_has_background(state, a->color) !=
+             _lf_has_background(state, b->color);
+}
+
 static const struct lf_rect_t *
 _lf_command_clip(const struct lf_draw_command_t *command, size_t index,
                  struct lf_clip_scope_t *scopes, size_t *depth,
@@ -2522,19 +2533,13 @@ static void _lf_scroll_input(struct lf_state_t *state) {
 
 static bool _lf_command_bounds(struct lf_state_t        *state,
                                struct lf_draw_command_t *command,
-                               const struct lf_rect_t   *clip,
-                               const struct lf_rect_t   *reuse) {
+                               const struct lf_rect_t   *clip) {
   struct lf_rect_t rect = {command->position.x, command->position.y, 0, 0};
   command->paint_bounds = (struct lf_rect_t){0};
   if (clip && !(clip->width > 0 && clip->height > 0))
     return true;
 
   if (command->type == LF_DRAW_COMMAND_TEXT) {
-    if (reuse) {
-      command->paint_bounds = *reuse;
-      return true;
-    }
-
 #if LEIF_RUNARA_ENABLED
     struct rn_rect_t      bounds;
     float                 wrap_width = command->data.text.wrap_width;
@@ -2666,20 +2671,10 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
                               previous->data.rect.content))))
         break;
 
-      if (current->color != previous->color) {
-        /* a background appearing or disappearing changes the painted bounds.
-         * _lf_has_background checks if the draw command is not fully
-         * transparent. if the transparency changed between draw commands, we
-         * must re-evaluate the painted bounds and cannot take the color only
-         * fast path. */
-        if (current->type != LF_DRAW_COMMAND_TEXT &&
-            _lf_has_background(state, current->color) !=
-                _lf_has_background(state, previous->color))
-          break;
-
-        if (!_lf_damage_add(state, previous->paint_bounds))
-          break;
-      }
+      if (current->color != previous->color &&
+          (_lf_background_visibility_changed(state, current, previous) ||
+           !_lf_damage_add(state, previous->paint_bounds)))
+        break;
 
       /* because we established that the draw commands match, we can reuse the
        * previous bounds. the current frame's commands are freshly constructed,
@@ -2739,6 +2734,7 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
                             ? _lf_rect_matches(*current_clip, *previous_clip)
                             : current_clip == previous_clip;
 
+    bool reuse_bounds = false;
     if (current) {
       /* a label can move or reflow without changing its string */
       if (current->type == LF_DRAW_COMMAND_TEXT &&
@@ -2750,15 +2746,14 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
         }
       }
 
-      /* reuse the same command bound bounds if the commands match and they are
-       * eligable */
-      const struct lf_rect_t *reuse = state->frame_valid && matches &&
-                                              clip_matches &&
-                                              previous->paint_bounds.width >= 0
-                                          ? &previous->paint_bounds
-                                          : NULL;
-
-      if (!_lf_command_bounds(state, current, current_clip, reuse))
+      reuse_bounds =
+          state->frame_valid && matches && clip_matches &&
+          previous->paint_bounds.width >= 0 &&
+          (current->color == previous->color ||
+           !_lf_background_visibility_changed(state, current, previous));
+      if (reuse_bounds)
+        current->paint_bounds = previous->paint_bounds;
+      else if (!_lf_command_bounds(state, current, current_clip))
         valid = false;
 
       if (!state->update_requested &&
@@ -2785,13 +2780,18 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
     if (!valid)
       continue;
 
-    if (matches && clip_matches && current->color == previous->color &&
-        _lf_rect_matches(current->paint_bounds, previous->paint_bounds))
+    if (reuse_bounds && current->color == previous->color)
       continue;
 
-    /* add the damage rectangles */
+    /* avoids adding rects with the same bounds */
+    bool same_bounds =
+        reuse_bounds ||
+        (previous && current &&
+         _lf_rect_matches(previous->paint_bounds, current->paint_bounds));
+
     if ((previous && !_lf_damage_add(state, previous->paint_bounds)) ||
-        (current && !_lf_damage_add(state, current->paint_bounds)))
+        (current && !same_bounds &&
+         !_lf_damage_add(state, current->paint_bounds)))
       valid = false;
   }
 
@@ -2801,12 +2801,13 @@ static bool _lf_calculate_damage(struct lf_state_t *state) {
 static bool _lf_copy_frame_text(struct lf_state_t *state) {
   size_t text_size = 0;
   for (size_t i = 0; i < state->draw_cmds_num; i++) {
-    const struct lf_draw_command_t *command = &state->draw_cmds[i];
+    struct lf_draw_command_t *command = &state->draw_cmds[i];
     if (command->type == LF_DRAW_COMMAND_TEXT) {
       size_t size = strlen(command->data.text.value) + 1;
       if (size > SIZE_MAX - text_size)
         return false;
 
+      command->data.text.copy_size = size;
       text_size += size;
     }
   }
@@ -2826,7 +2827,7 @@ static bool _lf_copy_frame_text(struct lf_state_t *state) {
   for (size_t i = 0; i < state->draw_cmds_num; i++) {
     struct lf_draw_command_t *command = &state->draw_cmds[i];
     if (command->type == LF_DRAW_COMMAND_TEXT) {
-      size_t size = strlen(command->data.text.value) + 1;
+      size_t size = command->data.text.copy_size;
       memcpy(text, command->data.text.value, size);
       command->data.text.value = text;
       text += size;
