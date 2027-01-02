@@ -6,7 +6,7 @@
 #include <unistd.h>
 
 #define CACHE          ".cache"
-#define RUNARA_VERSION "5.10.2"
+#define RUNARA_VERSION "6.0.2"
 #if defined(RUNARA_AUDIT)
 #define BUILD  CACHE "/audit-release"
 #define RUNARA CACHE "/runara-audit"
@@ -169,7 +169,7 @@ static bool _build_benchmark(void) {
   for (size_t i = 0; i < NOB_ARRAY_LEN(sources); i++)
     nob_cmd_append(&cmd, sources[i]);
 
-  nob_cmd_append(&cmd, "-Wl,--wrap=rn_damage_target_create",
+  nob_cmd_append(&cmd, "-Wl,--wrap=rn_gl_surface_create",
                  "-Wl,--wrap=vkCmdBeginRenderPass",
                  "-Wl,--wrap=vkCmdPipelineBarrier",
                  "-Wl,--wrap=vkEndCommandBuffer", runara_lib);

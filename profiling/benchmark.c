@@ -219,6 +219,7 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
   if (!scene->width || !scene->height)
     return false;
 
+  const struct rn_gl_init_options_t gl = {.load_proc = gpu_gl_load_proc};
   const struct rn_vk_init_options_t vk = {
       .mode = RN_VK_TARGET_MANAGED,
       .user = window,
@@ -228,7 +229,7 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
       .render_backend =
           vulkan ? RN_RENDER_BACKEND_VULKAN : RN_RENDER_BACKEND_OPENGL,
       .enable_damage = true,
-      .gl_load_proc = vulkan ? NULL : gpu_gl_load_proc,
+      .gl_options = vulkan ? NULL : &gl,
       .vk_options = vulkan ? &vk : NULL,
       .log.quiet = true,
   };
@@ -244,9 +245,9 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
     return false;
 
   scene->runara = lf_runara_state(scene->leif);
-  struct rn_state_t         *rn = scene->runara;
-  struct rn_damage_target_t *target = NULL;
-  rn_result_t                result = RN_OK;
+  struct rn_state_t   *rn = scene->runara;
+  struct rn_surface_t *surface = NULL;
+  rn_result_t          result = RN_ERROR_BACKEND;
   if (vulkan) {
     const struct rn_vk_surface_impl_t impl = {
         .user = window,
@@ -255,28 +256,21 @@ static bool _initialize_scene(struct scene_t *scene, GLFWwindow *window,
         .disable_vsync = false,
         .allow_vsync_fallback = true,
     };
-    struct rn_vk_managed_surface_t *surface;
     result = rn_vk_surface_create(rn, &impl, &surface);
-    if (result == RN_OK)
-      result = rn_damage_target_create(rn, NULL, &target);
   } else {
-    result = RN_ERROR_BACKEND;
     if (glfwGetWindowAttrib(window, GLFW_CONTEXT_CREATION_API) ==
         GLFW_EGL_CONTEXT_API)
-      result = rn_gl_egl_damage_target_create(
-          rn, glfwGetEGLDisplay(), glfwGetEGLSurface(window), &target);
+      result = rn_gl_egl_surface_create(rn, glfwGetEGLDisplay(),
+                                        glfwGetEGLSurface(window), &surface);
 
     if (result != RN_OK) {
-      const struct rn_present_impl_t present = {
+      const struct rn_gl_surface_impl_t present = {
           .user = window,
           .present = _present_gl,
       };
-      result = rn_damage_target_create(rn, &present, &target);
+      result = rn_gl_surface_create(rn, &present, &surface);
     }
   }
-
-  if (result == RN_OK)
-    result = rn_damage_target_set(rn, target);
 
   if (result != RN_OK) {
     fprintf(stderr, "Renderer initialization failed: %s\n",

@@ -341,7 +341,8 @@ struct lf_init_options_t {
   void                             *render_state;
 
 #if LEIF_RUNARA_ENABLED
-  /* Leif owns the runara renderer and text state created from these optio<ns.
+  /* Leif owns the Runara renderer and text state created from these options.
+   * Set gl_options or vk_options for the selected backend.
    */
   const struct rn_init_options_t *runara_options;
 #endif
@@ -368,7 +369,8 @@ struct lf_state_t *lf_state_init(struct lf_init_options_t *opts);
 void lf_state_fini(struct lf_state_t *state);
 
 #if LEIF_RUNARA_ENABLED
-/* Get the leif owned runara state */
+/* Use the Leif-owned Runara state to create a surface for your window.
+ * Runara selects it on creation and frees it when lf_state_fini runs. */
 struct rn_state_t *lf_runara_state(struct lf_state_t *state);
 #endif
 
@@ -535,8 +537,8 @@ struct lf_rect_t lf_div_end(struct lf_state_t *state);
 /* Retrieves the damage regions of the current frame.
  * An empty list means nothing changed, whereas NULL means full redraw.
  * lf_end passes this to the renderer's optional set_frame_damage callback.
- * Runara handles this automatically when enable_damage is set and a damage
- * target is selected.
+ * Runara handles this automatically when enable_damage is set and a surface
+ * is selected.
  */
 const struct lf_damage_t *lf_get_damage_rects(struct lf_state_t *state);
 /* Ends the leif pass and renders only if the queued drawing changed or the

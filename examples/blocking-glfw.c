@@ -10,7 +10,7 @@
 
 #ifndef RUNARA_FONT_PATH
 #define RUNARA_FONT_PATH                                                       \
-  ".cache/runara-5.10.2/examples/IosevkaNerdFont-Regular.ttf"
+  ".cache/runara-6.0.2/examples/IosevkaNerdFont-Regular.ttf"
 #endif
 
 static void       *_load_gl_proc(const char *name);
@@ -179,10 +179,11 @@ int main(void) {
   /* Leif will initialize its runara state from our options. You can, for
    * example, initialize runara with Vulkan options if you want leif to render
    * through Vulkan. */
+  const struct rn_gl_init_options_t gl = {.load_proc = _load_gl_proc};
   const struct rn_init_options_t runara = {
       .render_backend = RN_RENDER_BACKEND_OPENGL,
       .enable_damage = true,
-      .gl_load_proc = _load_gl_proc,
+      .gl_options = &gl,
   };
   struct lf_state_t *lf = lf_state_init(&(struct lf_init_options_t){
       .runara_options = &runara,
@@ -193,29 +194,26 @@ int main(void) {
     return 1;
   }
 
-  /* Runara plubming to create a damage target for our window. */
-  struct rn_state_t         *rn = lf_runara_state(lf);
-  struct rn_damage_target_t *target = NULL;
-  rn_result_t                result = RN_ERROR_BACKEND;
+  /* Runara selects the new surface and keeps its damage history. */
+  struct rn_state_t   *rn = lf_runara_state(lf);
+  struct rn_surface_t *surface = NULL;
+  rn_result_t          result = RN_ERROR_BACKEND;
   if (glfwGetWindowAttrib(window, GLFW_CONTEXT_CREATION_API) ==
       GLFW_EGL_CONTEXT_API)
-    result = rn_gl_egl_damage_target_create(rn, glfwGetEGLDisplay(),
-                                            glfwGetEGLSurface(window), &target);
+    result = rn_gl_egl_surface_create(rn, glfwGetEGLDisplay(),
+                                      glfwGetEGLSurface(window), &surface);
 
   if (result != RN_OK) {
-    const struct rn_present_impl_t present = {
+    const struct rn_gl_surface_impl_t present = {
         .user = window,
         .present = _present,
     };
-    result = rn_damage_target_create(rn, &present, &target);
+    result = rn_gl_surface_create(rn, &present, &surface);
   }
 
   int status = 1;
-  if (result == RN_OK)
-    result = rn_damage_target_set(rn, target);
-
   if (result != RN_OK) {
-    fprintf(stderr, "Cannot set up damage tracking: %s\n",
+    fprintf(stderr, "Cannot create Runara surface: %s\n",
             rn_result_to_str(result));
     goto cleanup;
   }
@@ -267,9 +265,6 @@ int main(void) {
 
   status = 0;
 cleanup:
-  if (target)
-    rn_damage_target_destroy(rn, target);
-
   lf_state_fini(lf);
   glfwDestroyWindow(window);
   glfwTerminate();

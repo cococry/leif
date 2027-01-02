@@ -3,6 +3,7 @@
 #include <GL/gl.h>
 #include <GL/glext.h>
 #include <GLFW/glfw3.h>
+#include <runara/opengl.h>
 
 #include "gpu_timer.h"
 
@@ -245,20 +246,20 @@ struct gpu_result_t gpu_timer_collect(unsigned rendered) {
 }
 
 rn_result_t
-__real_rn_damage_target_create(struct rn_state_t              *state,
-                               const struct rn_present_impl_t *present,
-                               struct rn_damage_target_t     **out);
+__real_rn_gl_surface_create(struct rn_state_t                 *state,
+                            const struct rn_gl_surface_impl_t *present,
+                            struct rn_surface_t              **out);
 rn_result_t
-__wrap_rn_damage_target_create(struct rn_state_t              *state,
-                               const struct rn_present_impl_t *present,
-                               struct rn_damage_target_t     **out) {
+__wrap_rn_gl_surface_create(struct rn_state_t                 *state,
+                            const struct rn_gl_surface_impl_t *present,
+                            struct rn_surface_t              **out) {
   if (!present || !present->present)
-    return __real_rn_damage_target_create(state, present, out);
+    return __real_rn_gl_surface_create(state, present, out);
 
   _gl_present_impl = present->present;
-  struct rn_present_impl_t timed = *present;
+  struct rn_gl_surface_impl_t timed = *present;
   timed.present = _gl_present;
-  return __real_rn_damage_target_create(state, &timed, out);
+  return __real_rn_gl_surface_create(state, &timed, out);
 }
 
 VKAPI_ATTR void VKAPI_CALL __real_vkCmdBeginRenderPass(
