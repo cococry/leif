@@ -7,7 +7,7 @@
 
 #define CACHE          ".cache"
 #define BUILD          "../build"
-#define RUNARA_VERSION "6.1.0"
+#define RUNARA_VERSION "6.1.1"
 #define RUNARA         CACHE "/runara-" RUNARA_VERSION
 #define RUNARA_BUILD   CACHE "/runara-build-" RUNARA_VERSION
 #define RUNARA_INSTALL CACHE "/runara-install-" RUNARA_VERSION

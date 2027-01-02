@@ -30,7 +30,7 @@ if [ "${RUNARA_AUDIT:-0}" = 1 ]; then
 
   mode=audit
   define=-DRUNARA_AUDIT
-elif [ -f ../runara-6.1.0/meson.build ]; then
+elif [ -f ../runara-6.1.1/meson.build ]; then
   mode=local
   define=-DRUNARA_LOCAL
 else
