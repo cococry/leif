@@ -6,7 +6,7 @@
 #include <unistd.h>
 
 #define CACHE          ".cache"
-#define RUNARA_VERSION "6.0.2"
+#define RUNARA_VERSION "6.1.0"
 #if defined(RUNARA_AUDIT)
 #define BUILD  CACHE "/audit-release"
 #define RUNARA CACHE "/runara-audit"
